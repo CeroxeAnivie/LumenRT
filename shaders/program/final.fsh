@@ -60,7 +60,15 @@ vec3 grade(vec3 x){
 #elif COLOR_STYLE == 3
  shadows=vec3(1.);highs=vec3(1.);saturation=1.;
 #endif
- x*=mix(shadows,highs,smoothstep(.018,.86,l));
+ float lightWeight=smoothstep(.018,.86,l);
+ vec3 palette=mix(shadows,highs,lightWeight);
+ x*=mix(vec3(1.),palette,STYLE_MIX);
+ saturation=mix(1.,saturation,STYLE_MIX);
+ float warm=WARMTH+mix(DARK_WARMTH,LIGHT_WARMTH,lightWeight);
+ vec3 balance=exp2(vec3(.32*warm+.08*TINT_SHIFT,-.16*TINT_SHIFT,-.32*warm+.08*TINT_SHIFT));
+ vec3 dark=vec3(DARK_RED,DARK_GREEN,DARK_BLUE)*DARK_GAIN;
+ vec3 light=vec3(LIGHT_RED,LIGHT_GREEN,LIGHT_BLUE)*LIGHT_GAIN;
+ x*=balance*mix(dark,light,lightWeight);
  // Smooth highlight roll-off: preserve the tint of flames, warm metal and cold emissives.
  float peak=max(x.r,max(x.g,x.b));
  x=mix(x,vec3(lum(x)),.044*smoothstep(1.65,7.,peak));
@@ -71,21 +79,25 @@ vec3 grade(vec3 x){
   float key=lum(x);
   float curve=(key*(2.25*key+.15))/(key*(2.17*key+.70)+.18);
   vec3 chroma=x*(curve/max(.00001,key));
-  film=mix(film,chroma,.24*smoothstep(.045,.57,peak)*(1.-.68*smoothstep(1.4,4.,peak)));
+   film=mix(film,chroma,STYLE_MIX*.24*smoothstep(.045,.57,peak)*(1.-.68*smoothstep(1.4,4.,peak)));
   // Lift detail just above black without turning unlit caves grey. Preserve
   // local contrast through midtones and ease saturation near the shoulder.
-  film*=1.+.105*(1.-smoothstep(.012,.095,key))-.046*smoothstep(.048,.22,key)*(1.-smoothstep(.22,.8,key));
+   film*=1.+STYLE_MIX*.105*(1.-smoothstep(.012,.095,key))-STYLE_MIX*.046*smoothstep(.048,.22,key)*(1.-smoothstep(.22,.8,key));
   saturation=mix(saturation,1.,smoothstep(.78,2.45,peak));
  #endif
  float gray=lum(film);
  float limit=(1.-gray)/max(.0001,max(film.r,max(film.g,film.b))-gray);
- film=mix(vec3(gray),film,clamp(limit,0.,saturation));
- return pow(sat(film),vec3(.45454545));
+  film=mix(vec3(gray),film,clamp(limit,0.,saturation*COLOR_SATURATION));
+  vec3 encoded=pow(sat(film),vec3(1./DISPLAY_GAMMA));
+  if(TONE_CONTRAST!=1.)encoded=(encoded-.5)*TONE_CONTRAST+.5;
+  return sat(encoded);
 }
 void main(){
  vec3 c=lens(uv);float exposure=texelFetch(colortex9,ivec2(0),0).r;
  c=grade(c*exposure*EXPOSURE);
  if(DEBUG_VIEW!=0)c=pow(sat(textureLod(colortex7,uv,0.).rgb),vec3(.45454545));
  c+=(hash12(gl_FragCoord.xy)-.5)/255.;
- displayColor=vec4(sat(c),1.);
+  c=sat(c);
+  if(DEBUG_VIEW==0)c=mix(vec3(OUTPUT_BLACK),vec3(OUTPUT_WHITE),c);
+  displayColor=vec4(c,1.);
 }

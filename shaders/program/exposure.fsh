@@ -17,17 +17,24 @@ void main(){
   bright+=w*smoothstep(.75,3.,Y);
  }
  float avg=exp2(sum/max(count,.01));
- #if LF_WORLD == -1
-  value=clamp(.33*pow(avg,-.43),.58,2.68);
- #elif LF_WORLD == 1
-  value=clamp(.32*pow(avg,-.40),.58,2.12);
- #else
-  value=clamp(.38*pow(avg,-.445),.58,mix(2.68,3.36,day()));
- #endif
+  #if LF_WORLD == -1
+   float ceiling=2.68;
+   value=.33*pow(avg,-.43);
+  #elif LF_WORLD == 1
+   float ceiling=2.12;
+   value=.32*pow(avg,-.40);
+  #else
+   float ceiling=mix(2.68,3.36,day());
+   value=.38*pow(avg,-.445);
+  #endif
+  if(EYE_MAX>0.)ceiling=EYE_MAX;
+  value=clamp(value,min(EYE_MIN+.03,ceiling),ceiling);
  // Protect large sunlit areas, but don't let one lantern pump exposure.
- value=max(.55,value*(1.-.145*smoothstep(.034,.29,bright/max(.01,count))));
+  value=max(EYE_MIN,value*(1.-.145*smoothstep(.034,.29,bright/max(.01,count))));
  float last=texelFetch(colortex9,ivec2(0),0).r;
- if(frameCounter>2&&last>=.55&&last<=3.7)value=mix(last,value,1.-exp(-min(frameTime,.15)*(value>last?1.42:3.25)));
+  if(frameCounter>2&&last>=EYE_MIN-.001&&last<=ceiling+.01)
+   value=mix(last,value,1.-exp(-min(frameTime,.15)*(value>last?EYE_LIFT_RATE:EYE_DROP_RATE)));
+  value=clamp(value,EYE_MIN,ceiling);
 #endif
  meter=vec4(value,0.,0.,1.);
 }

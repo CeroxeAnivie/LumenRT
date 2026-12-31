@@ -3,12 +3,13 @@
 ## 安装
 
 1. 按[版本表](compatibility.md)安装 Fabric、Fabric API、Iris 和 Sodium。使用 26.4 系列时，将图形后端切换为 OpenGL，重启游戏。
-2. 下载 [LumenRT-1.0.0-rc2.zip](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc2/LumenRT-1.0.0-rc2.zip)。
+2. 下载 [LumenRT-1.0.0-rc3.zip](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc3/LumenRT-1.0.0-rc3.zip)。
 3. 在「视频设置 → 光影包」中点击「打开光影包文件夹」，将压缩包放入当前实例的文件夹。
 4. 在列表里选中 LumenRT，点「应用」。首次启用时默认使用「性能优先」。
 
 ## 常用设置的位置
 
+- 冷暖、饱和度、对比度和分区 RGB 在「色彩与风格」。黑位、白位和自动曝光在「亮度与曝光」。详见[画面设置](tuning.md)。
 - 水体相关选项在「天空与天气 → 水体与涟漪」。
 - 自动对焦景深和相机运动模糊在「镜头与成像」，不需要可以关闭。
 - 「读取 LabPBR 贴图」在光影设置首页。近景高度视差步数在「视差与诊断」，详见[材质包](materials.md)。

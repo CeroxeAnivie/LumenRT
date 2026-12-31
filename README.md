@@ -4,7 +4,7 @@ LumenRT 是为 Minecraft Java 26.x 编写的 Iris 光影包。它保留了原版
 
 使用 OpenGL，无需硬件光追支持。
 
-[下载光影包](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc2/LumenRT-1.0.0-rc2.zip) · [版本搭配](docs/compatibility.md) · [安装说明](docs/setup.md) · [常见问题](docs/troubleshooting.md)
+[下载光影包](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc3/LumenRT-1.0.0-rc3.zip) · [版本搭配](docs/compatibility.md) · [安装说明](docs/setup.md) · [常见问题](docs/troubleshooting.md)
 
 ![黄昏的木栈桥，岸边的灯笼映在浅水里](docs/images/jetty.jpg)
 
@@ -17,10 +17,10 @@ LumenRT 是为 Minecraft Java 26.x 编写的 Iris 光影包。它保留了原版
 ## 安装
 
 1. 安装和游戏版本匹配的 Fabric API、Iris 和 Sodium。**26.4 和 26.4.1 先把图形后端改成 OpenGL，再重启游戏。**
-2. 下载 [LumenRT-1.0.0-rc2.zip](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc2/LumenRT-1.0.0-rc2.zip)，将压缩包放入 Iris 的光影包文件夹。
+2. 下载 [LumenRT-1.0.0-rc3.zip](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc3/LumenRT-1.0.0-rc3.zip)，将压缩包放入 Iris 的光影包文件夹。
 3. 在光影包列表中选中 LumenRT，点击「应用」。
 
-默认预设为「性能优先」。色彩风格可独立选择原野、琥珀、冷银或中性。
+默认预设为「性能优先」。RC3 在「色彩与风格」和「亮度与曝光」中加入了分区调色、黑白位和自动曝光范围。任一设置偏离预设后，预设栏显示「自定义」。
 
 ## 使用指南
 
