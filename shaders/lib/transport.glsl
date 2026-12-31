@@ -1,0 +1,133 @@
+#ifndef LF_TRANSPORT
+#define LF_TRANSPORT
+#include "/lib/geometry.glsl"
+#include "/lib/emitters.glsl"
+#include "/lib/optics.glsl"
+uniform usampler3D lfFacets;
+uniform sampler3D lfRadianceA,lfRadianceB;
+vec3 hemi(vec3 n,vec2 u){
+ vec3 x=unit(cross(n,abs(n.y)<.94?vec3(0,1,0):vec3(1,0,0)));vec3 y=cross(n,x);
+ return n*sqrt(1.-u.x)+sqrt(u.x)*(x*cos(6.283185*u.y)+y*sin(6.283185*u.y));
+}
+vec3 skyRadiance(vec3 d){
+ #if LF_WORLD == -1
+ return skyLight()*.55;
+ #elif LF_WORLD == 1
+ return skyLight()*(.42+.52*sat(d.y));
+ #else
+ return skyLight()*mix(vec3(.66,.68,.7),vec3(1.12,1.08,1.03),sat(d.y))*smoothstep(-.17,.21,d.y);
+ #endif
+}
+vec3 facetColor(uint data,uint bits){return data==0u?voxelTint(bits):voxelTint(data);}
+float facetTag(uint b,uint f){return float(1u+((b^(f*37u)^(f>>11u)^(b>>18u))%2017u));}
+vec4 cachedFace(ivec3 c,int face,bool previous){
+ if(previous)c+=ivec3(floor(cameraPosition)-floor(previousCameraPosition));
+ if(!inGrid(c))return vec4(0.);
+ ivec3 at=faceAt(c,face);
+ bool useA=(frameCounter%2==0)!=previous;
+ return useA?texelFetch(lfRadianceA,at,0):texelFetch(lfRadianceB,at,0);
+}
+vec3 readRadiance(SurfaceHit hit,bool previous){
+ int face=faceOf(hit.normal);vec4 r=cachedFace(hit.cell,face,previous);
+ uint f=texelFetch(lfFacets,faceAt(hit.cell,face),0).r;
+ if(r.a!=facetTag(hit.bits,f)||any(isnan(r.rgb))||any(isinf(r.rgb)))return vec3(0.);
+ return max(r.rgb,vec3(0.));
+}
+// For an axis-aligned blocker the ray interval overlaps whenever near_i/D_i
+// <= far_j/D_j on all three pairs of axes. Project those six edge planes
+// onto the finite source. This gives a continuous penumbra even when just
+// two visibility rays straddle a pedestal. No screen-space shadow blur.
+vec3 edgePlane(vec3 a,vec3 b,vec3 d,vec3 e){
+ return (a*d.yzx-b.yzx*d)/max(vec3(1e-6),abs(a)*e.yzx+abs(b.yzx)*e);
+}
+float uncovered(vec3 p,vec3 delta,vec3 extent,SurfaceHit blocker){
+ vec3 c=cellCenter(blocker.cell)-p;vec3 halfBox=vec3(.5);
+ int id=voxelId(blocker.bits);
+ if(id==19||id==20){halfBox.y=.25;c.y+=id==19?-.25:.25;}
+ if((id==10||id==11||id==15)&&voxelPower(blocker.bits)>0.){
+  vec4 shape=emitterBox(blocker.bits);c.y+=shape.w;halfBox=shape.xyz;
+ }
+ c*=mix(vec3(-1.),vec3(1.),greaterThanEqual(delta,vec3(0.)));
+ vec3 a=c-halfBox,b=c+halfBox,d=abs(delta);
+ vec3 dist=max(edgePlane(a,b,d,extent),edgePlane(a.xzy,b.xzy,d.xzy,extent.xzy).xzy);
+ return smoothstep(-1.,1.,max(dist.x,max(dist.y,dist.z)));
+}
+vec3 areaVisibility(vec3 p,vec3 delta,vec3 extent,ivec3 src){
+ vec3 signs=mix(vec3(-1.),vec3(1.),greaterThanEqual(delta,vec3(0.)));
+ vec3 offset=signs*extent*vec3(-.84,.89,.76);
+ if(abs(delta.z)>abs(delta.x))offset=signs*extent*vec3(.76,.89,-.84);
+ vec3 a=delta+offset,b=delta-offset;
+ SurfaceHit h0=intersectScene(p,unit(a),28,length(a)-.001,src);
+ SurfaceHit h1=intersectScene(p,unit(b),28,length(b)-.001,src);
+ bool clearA=h0.bits==0u,clearB=h1.bits==0u;
+ if(clearA&&clearB)return .5*(h0.filterRGB+h1.filterRGB);
+ if(!clearA&&!clearB)return vec3(0.);
+ float w=uncovered(p,delta,extent,clearA?h1:h0);
+ return (clearA?h0.filterRGB:h1.filterRGB)*w;
+}
+// Diffuse and specular use the same visibility. Each ray terminates in its own source cell.
+struct Incident {vec3 diffuse;vec3 specular;};
+Incident traceLights(vec3 p,vec3 n,vec3 v,vec3 f0,float rough,float phase,int count,bool glossy,bool waterLobe){
+ Incident light=Incident(vec3(0.),vec3(0.));
+ ivec3 c=ivec3(floor(gridPoint(p)));if(!inGrid(c))return light;
+ ivec3 tile=lightTile(c);
+ // Cheap range/hemisphere rejections don't spend a visibility ray. A lamp
+ // behind the receiver can no longer evict the only visible secondary light.
+ int traced=0;
+ for(int i=0;i<4&&traced<count;i++){
+  uint word=texelFetch(lfLights,slotAt(tile,i),0).r;if(word==0u)break;
+  ivec3 src=fromIndex(word);vec3 center=cellCenter(src);
+  uint bits=texelFetch(lfGrid,src,0).r;
+  vec4 box=emitterBox(bits);center.y+=box.w;
+  vec3 delta=center-p;float d2=dot(delta,delta);
+  if(d2>=SOURCE_RANGE*SOURCE_RANGE||d2<.005)continue;
+  vec3 outputLight=voxelEmission(bits);if(isMelt(voxelId(bits)))outputLight*=1.45;
+  // Integrate a clipped linear cosine across the extent of the source.
+  float reach=dot(abs(n),box.xyz),height=dot(n,delta);
+  if(height<=-reach)continue;
+  float invDist=inversesqrt(d2);vec3 L=delta*invDist;
+  float nl=sat((height>=reach?height:sq(height+reach)/max(.001,4.*reach))*invDist);
+  if(nl<.0001)continue;
+  traced++;
+  vec3 T;
+  if(glossy&&LOCAL_SOURCES>1&&traced==1&&d2>1.&&d2<56.){
+   // Tighten only the penumbra. Keep the emitting area and falloff intact.
+   T=areaVisibility(p,delta,box.xyz*.76,src);
+  }else if(!glossy&&HISTORY>.0&&d2>1.&&traced<=2){
+   float turn=fract(phase+.382*float(i));
+   vec3 disc=box.xyz*(fract(vec3(1.,3.,7.)*turn+vec3(.0,.17,.09)*float(i))*2.-1.);
+   T=segmentVisibility(p,center+disc,src);
+  }else T=segmentVisibility(p,center,src);
+  if(!any(greaterThan(T,vec3(.0001))))continue;
+  vec3 e=T*outputLight*(lightFalloff(d2)*LAMP_GAIN);
+  light.diffuse+=nl*e;
+  if(glossy&&rough<.82){
+   // Move the specular representative towards the part of the finite emitter
+   // actually reached by the reflected ray. The diffuse centroid stays fixed.
+   vec3 R=reflect(-v,n);vec3 miss=R*max(.0,dot(R,delta))-delta;
+   vec3 specDir=unit(delta+clamp(miss,-box.xyz,box.xyz)*(.92-.6*rough));
+   vec3 h=unit(specDir+v);float nh=sat(dot(n,h));float nv=max(.05,dot(n,v));
+   float proj=dot(abs(L),box.yzx*box.zxy);
+   float a2=max(.0009,sq(sq(rough))+.24*proj/(d2+.1));
+   float D=a2/max(.000001,sq(1.+nh*nh*(a2-1.)));
+   float k=sq(1.+rough)*.125;
+   float g=1./(4.*mix(nl,1.,k)*mix(nv,1.,k));
+   vec3 lobe=schlick(f0,dot(v,h))*D*g;
+   if(waterLobe&&n.y>.6){
+    // Integrate the unresolved slopes along the reflected path, using the same shadow query.
+    vec2 axis=v.xz*inversesqrt(max(.0001,dot(v.xz,v.xz)));
+    vec2 offset=h.xz-n.xz;
+    float q=dot(axis,offset);float side=dot(vec2(axis.y,-axis.x),offset);
+    float variance=.004+.012*rainStrength+.018*rough;
+    float tail=1./sq(1.+(q*q+4.8*side*side)/variance);
+    lobe=.84*lobe+vec3(1.64*tail*(1.-nv));
+   }
+   light.specular+=e*nl*min(vec3(4.),lobe);
+  }
+ }
+ return light;
+}
+Incident pointLights(vec3 p,vec3 n,vec3 v,vec3 f0,float rough,float phase,int count,bool glossy){
+ return traceLights(p,n,v,f0,rough,phase,count,glossy,false);
+}
+#endif

@@ -1,0 +1,145 @@
+#include "/lib/common.glsl"
+#include "/lib/material.glsl"
+#include "/lib/water.glsl"
+#include "/lib/molten.glsl"
+in vec2 texUV;
+in vec2 lm;
+in vec4 tint;
+in vec3 worldNormal;
+in vec3 worldPos;
+flat in int family;
+flat in float emission;
+uniform sampler2D gtexture;
+uniform float alphaTestRef;
+#ifdef LF_TERRAIN
+uniform usampler3D lfGrid;
+float rainExposure(vec3 p){
+ ivec3 c=ivec3(floor(gridPoint(p)));
+ for(int k=0;k<10;k++,c.y++){
+  if(!inGrid(c))break;
+  uint voxel=texelFetch(lfGrid,c,0).r;
+  if(voxel!=0u&&voxelId(voxel)!=5&&voxelId(voxel)!=18)return 0.;
+ }
+ return 1.;
+}
+#endif
+#ifdef LF_ENTITY
+uniform vec4 entityColor;
+#endif
+#ifdef LAB_PBR
+#include "/lib/labpbr.glsl"
+#endif
+/* RENDERTARGETS: 0,1,2,3 */
+layout(location=0) out vec4 baseOut;
+layout(location=1) out vec4 normalOut;
+layout(location=2) out vec4 lightOut;
+layout(location=3) out vec4 materialOut;
+void main(){
+ vec2 st=texUV;vec2 dx=dFdx(st),dy=dFdy(st);
+ vec3 n=unit(worldNormal);float ao=1.;float motion=0.;
+ vec3 geom=unit(cross(dFdx(worldPos),dFdy(worldPos)));
+ if(dot(n,n)<.5)n=geom;
+ if(dot(n,worldPos-eyeOrigin())>0.)n=-n;
+ float rough=baseRough(family),e=emission;
+ float f0=family==7?1.:(family==8?.23:.04);
+ float pore=family==7?0.:.24;
+ float sss=family==4?.72:(family==5?.95:(family==6?.18:0.));
+ bool mapped=false;float microShadow=1.;
+ #ifdef LAB_PBR
+ mat3 frame=cotangentFrame(n,dFdx(worldPos),dFdy(worldPos),dx,dy);
+ vec4 nr=textureGrad(normals,st,dx,dy);
+ #ifdef LF_TERRAIN
+ if(RELIEF_STEPS>0&&nr.a<.998&&family!=4&&family!=5&&family!=18){
+  vec3 view=eyeOrigin()-worldPos;
+  vec2 hit=reliefUV(st,dx,dy,unit(view)*frame,nr.a,length(view));
+  if(any(notEqual(hit,st))){st=hit;nr=textureGrad(normals,st,dx,dy);}
+  if(lm.y>.42)microShadow=reliefVisibility(st,dx,dy,nr.a,lightDir()*frame,length(view));
+ }
+ #endif
+ n=decodeNormal(frame,nr.rg);
+ vec4 sp=textureGrad(specular,st,dx,dy);
+ mapped=any(greaterThanEqual(sp,vec4(.5/255.)));
+  decodeSpec(sp,rough,f0,pore,sss,e);
+  // The normal distribution below a pixel broadens a polished lobe. A flat
+  // mirror keeps its authored roughness. Limit variance at texture seams.
+  vec3 dnX=dFdx(n),dnY=dFdy(n);
+  float variance=min(.055,.13*(dot(dnX,dnX)+dot(dnY,dnY)));
+  rough=sqrt(min(1.,rough*rough+variance));
+ #endif
+ vec4 tex=textureGrad(gtexture,st,dx,dy);
+ vec3 rgb=tex.rgb*tint.rgb;
+ float alpha=tex.a;
+#ifdef LF_TERRAIN
+ ao=tint.a;
+ if(family==4||family==5)motion=.32;
+#else
+ alpha*=tint.a;motion=.74;
+#endif
+#ifdef LF_ENTITY
+ rgb=mix(rgb,entityColor.rgb,entityColor.a);
+#endif
+#ifdef LF_HAND
+ motion=1.;
+#endif
+ vec3 base=linearize(rgb);
+#ifdef LAB_PBR
+ ao*=nr.b;
+#endif
+ if(alpha<max(.1,alphaTestRef))discard;
+ #ifdef LF_TERRAIN
+ if(isMelt(family)||family==25){
+  meltSurface(family,worldPos+cameraPosition,geom,mapped,base,n,rough,e);
+   motion=.14;
+ }else if(potWater(family)){
+  vec3 w=worldPos+cameraPosition;float edge;
+  vec3 pool=basinSurface(geom,w,edge);
+  n=unit(mix(pool,n,.08));
+  float depth=.3125+float(family-22)*.1875;
+  // A recessed model has no second depth layer. Trace the refracted sightline
+  // to the interior (3/8 block half width) rather than tinting a flat quad.
+  vec3 ray=refract(unit(worldPos-eyeOrigin()),pool,.7502);
+  vec2 c=fract(w.xz)-.5;
+  vec2 wall=(.375-sign(ray.xz)*c)/max(vec2(.0001),abs(ray.xz));
+  float floorT=depth/max(.12,-ray.y),sideT=max(0.,min(wall.x,wall.y));
+  float travel=min(floorT,sideT);
+  vec3 bed=vec3(.15,.18,.205)*mix(.46,1.,smoothstep(-.045,.045,sideT-floorT));
+  bed*=1.-.23*edge;
+  #ifdef CAUSTICS
+   bed*=1.+caustic(w+ray*travel)*.31*day()*lm.y;
+  #endif
+  base=throughWater(bed,travel,linearize(tint.rgb),lm.y);
+  if(!mapped){rough=.065;f0=.0204;}
+ }else if(family==21&&!mapped){
+  e*=smoothstep(.21,.82,rgb.r);rough=mix(.91,.53,sat(e));
+ }else if(!mapped&&(family==30||family==31||family==62)){
+  sss=family==62?.63:(family==30?.35:.18);f0=family==62?.035:.021;
+ }
+ #endif
+ float film=0.;
+#if LF_WORLD == 0 && defined(LF_TERRAIN)
+ if(wetness>.001&&!pot(family)&&!isMelt(family)&&biome_precipitation==1&&family!=4&&family!=5&&family!=6&&e<.01&&n.y>.05&&lm.y>.79){
+  vec3 w=worldPos+cameraPosition;
+  float wet=smoothstep(.79,.99,lm.y)*wetness*sat(n.y+.15)*RAIN_FILM*rainExposure(worldPos+vec3(0,.07,0));
+  float puddle=smoothstep(.525,.68,fbm(w.xz*.48+floor(w.y)*.131))*smoothstep(.87,1.,n.y);
+  film=sat(wet*(.25+puddle)*(1.-pore));
+   float coat=sat(wet*(.5+puddle)*(1.-pore));
+   rough=mix(rough,min(rough,.075),coat);
+   if(f0<229.5/255.){
+    f0=mix(f0,.0204,film);
+    base*=1.-sat(wet)*(.08+.39*pore);
+   }
+  if(film>.35)n=waterNormal(n,w,true);
+ }
+#endif
+ if(!mapped&&(family==10||family==11||family==15))e*=smoothstep(.16,.82,max(rgb.r,max(rgb.b,rgb.g)));
+ baseOut=vec4(base,microShadow);normalOut=vec4(n*.5+.5,rough);
+ if(DEBUG_VIEW==9)baseOut.rgb=vec3(pore,sss,e);
+ if(DEBUG_VIEW==10){
+  #ifdef LAB_PBR
+   baseOut.rgb=vec3(nr.b,1.-nr.a,sat(length((st-texUV)*vec2(textureSize(normals,0)))*.33));
+  #else
+   baseOut.rgb=vec3(1.,0.,0.);
+  #endif
+ }
+ lightOut=vec4(lm,ao,e);materialOut=vec4(float(family+(mapped?64:0))/255.,f0,sss,motion);
+}
