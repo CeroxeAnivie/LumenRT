@@ -10,19 +10,36 @@ void main(){
  float z=textureLod(depthtex0,uv,0.).r;
  vec3 p=worldAt(uv,z);float dist=length(p-eyeOrigin());
  vec3 cur=readCurrent(uv);float previousDistance=length(p+(cameraPosition-previousCameraPosition)-eyeOrigin());
- vec4 mat=textureLod(colortex3,uv,0.);float motion=mat.a;float trans=textureLod(colortex6,uv,0.).r;
+ vec4 mat=textureLod(colortex3,uv,0.);float motion=mat.a;vec2 surface=textureLod(colortex6,uv,0.).rg;float trans=surface.r;
  int kind=int(round(mat.r*255.))&63;
  bool lava=(kind==12||kind==25||(kind>=47&&kind<=61))&&trans<.1&&motion<.25;
+ bool cutout=kind==4||kind==5;
  vec2 old=previousUV(p);bool sky=z>=.999999;
  vec2 px=pixel();
  vec3 a=readCurrent(uv+vec2(px.x,0)),b=readCurrent(uv-vec2(px.x,0));
  vec3 c=readCurrent(uv+vec2(0,px.y)),d=readCurrent(uv-vec2(0,px.y));
  vec3 lo=min(cur,min(min(a,b),min(c,d))),hi=max(cur,max(max(a,b),max(c,d)));
  vec3 mean=(a+b+c+d)*.25;
- if(HISTORY>.0&&inside(old)&&frameCounter>2&&distance(cameraPosition,previousCameraPosition)<5.&&DEBUG_VIEW==0){
-  vec4 h=textureLod(colortex7,old,0.);
-  bool valid=abs(previousDistance-h.a)<.095+previousDistance*.018;
-  if(sky)valid=h.a>6000.;
+ float range=lum(hi-lo)/(.025+lum(hi));
+ float boundary=smoothstep(.18,.58,range);
+  if(HISTORY>.0&&inside(old)&&frameCounter>2&&distance(cameraPosition,previousCameraPosition)<5.&&DEBUG_VIEW==0&&(motion<1.||lava)){
+  // Reject individual bilinear taps before interpolation: averaged depths
+  // can look valid even when both samples belong to different objects.
+  ivec2 dims=textureSize(colortex7,0);
+  vec2 q=old*vec2(dims)-.5;
+  vec4 h=vec4(0.);float support=0.;
+  float tol=.018+previousDistance*mix(.009,.0025,boundary);
+  for(int i=0;i<4;i++){
+   ivec2 k=ivec2(i&1,i>>1),ij=ivec2(floor(q))+k;
+   if(any(lessThan(ij,ivec2(0)))||any(greaterThanEqual(ij,dims)))continue;
+   vec2 f=1.-abs(fract(q)-vec2(k));float coeff=f.x*f.y;
+   if(coeff<=0.)continue;
+   vec4 tap=texelFetch(colortex7,ij,0);
+   if(sky?tap.a<=6000.:abs(previousDistance-tap.a)>tol)continue;
+   h+=tap*coeff;support+=coeff;
+  }
+  bool valid=support>.08;
+  h/=max(support,.001);
   if(valid&&!any(isnan(h))&&!any(isinf(h))){
    float speed=length((old-uv)/px);
    float reject=abs(lum(h.rgb)-lum(cur))/(.08+lum(cur));
@@ -32,6 +49,8 @@ void main(){
    lo=max(lo,min(cur,center-width));hi=min(hi,max(cur,center+width));
    float w=HISTORY*(1.-max(motion,trans*.89))*exp(-speed*.011)*exp(-reject*.95);
    if(sky)w=min(w,.58);
+   else w*=1.-boundary*mix(.58,.96,max(smoothstep(.03,.6,reject),smoothstep(.05,1.5,speed)));
+   if(cutout)w=min(w,.12);
    vec3 extent=(hi-lo)*.08+vec3(.003);
    // Scale the entire colour vector into the local envelope, rather than
    // clipping each channel and introducing coloured trails at silhouettes.
@@ -47,15 +66,24 @@ void main(){
     clipped=mix(clipped,prev,hold);
     w=mix(w,min(.77,HISTORY),hold);
    }
+   // The front glass surface reprojects independently of the refracted scene.
+   // Retain clipped history only for a matching plane and small movements.
+   if(surface.g>.35&&!sky){
+    float stable=(1.-smoothstep(.004,.024,abs(previousDistance-h.a)))*(1.-smoothstep(1.5,6.,speed));
+    w=max(w,min(.64,HISTORY)*stable*(1.-.55*boundary));
+   }
+   float hueChange=length(h.rgb-cur)/(.055+length(cur)+length(h.rgb));
+   w*=smoothstep(.08,.68,support)*(1.-smoothstep(.27,.69,hueChange));
    cur=mix(cur,clipped,sat(w));
   }
  }
  // Directional edge blend; never smooth the whole pixel-art image.
  float contrast=lum(hi-lo);
- if(contrast>.10+lum(cur)*.18&&DEBUG_VIEW==0){
+ if(!cutout&&contrast>.10+lum(cur)*.18&&DEBUG_VIEW==0){
   float dx=abs(lum(a-b)),dy=abs(lum(c-d));
   vec3 edge=dx>dy?(c+d)*.5:(a+b)*.5;
-  cur=mix(cur,mix(edge,mean,.22),.24);
+  float agreement=1.-smoothstep(.015,.14,abs(lum(edge-cur))/(.03+lum(cur)));
+  cur=mix(cur,edge,.12*agreement);
  }
  history=vec4(min(cur,vec3(96.)),sky?12000.:min(dist,5999.));
 }

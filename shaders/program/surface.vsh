@@ -2,6 +2,7 @@
 #include "/lib/material.glsl"
 #include "/lib/hydro.glsl"
 #ifdef LF_TERRAIN
+flat out int surfaceFlags;
 in vec4 mc_Entity;
 in vec4 at_midBlock;
 #ifdef LAB_PBR
@@ -29,9 +30,9 @@ void main(){
  vec2 mid=(gl_TextureMatrix[0]*vec4(mc_midTexCoord,0.,1.)).xy;
  lfTile=vec4(mid,abs(texUV-mid));
  #endif
-  family=max(int(mc_Entity.x+.5),0)&63;
+  int model=max(int(mc_Entity.x+.5),0);family=model&63;surfaceFlags=model>>8;
   int modelFamily=family;family=contentId(family,at_midBlock.y,worldNormal.y);
-  emission=pot(modelFamily)&&family==0?0.:glowLevel(family,sat(at_midBlock.w/15.));
+  emission=pot(modelFamily)&&family==0?0.:glowLevel(family,blockEmission(model,family,at_midBlock.w));
  vec3 offset=motionOffset(family,worldPos+cameraPosition,at_midBlock.xyz/64.);
  if(isWater(family)&&at_midBlock.y<-1.)offset.y+=waterLift(worldPos)*liftScale(family);
  v.xyz+=mat3(gbufferModelView)*offset;worldPos+=offset;

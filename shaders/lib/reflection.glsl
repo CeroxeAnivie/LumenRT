@@ -11,19 +11,36 @@ vec3 reflectedSky(vec3 p,vec3 R,float sky){
   float plane=(186.-cameraPosition.y-p.y)/R.y;
   if(plane>0.&&plane<2400.){
    vec2 xz=p.xz+cameraPosition.xz+R.xz*plane-frameTimeCounter*vec2(1.25,.53);
-   float cover=smoothstep(.455,.72,cloudBody(xz));
-   vec3 cloud=skyLight()*.67+solarLight()*.092+vec3(.23,.072,.042)*dusk()*(1.-rainStrength);
-   environment=mix(environment,cloud*sky,cover*.87*(1.-smoothstep(900.,2400.,plane)));
+   float cover=smoothstep(.46,.70,cloudBody(xz));
+   float facing=sat(dot(sunDir(),R));
+   vec3 cloud=skyLight()*vec3(.60,.64,.72)+solarLight()*(.086+.09*sq(facing));
+   cloud+=vec3(.61,.233,.097)*dusk()*(1.-rainStrength)*(.17+.83*sq(facing));
+   environment=mix(environment,cloud*sky,cover*.87*(1.-smoothstep(365.,1060.,plane)));
   }
  }
 #endif
  return environment;
 }
-uniform sampler2D lfAtlas;
 uniform usampler3D lfUvGrid;
-vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment){
- SurfaceHit hit=intersectScene(p,R,budget,36.,ivec3(-1));
- if(hit.bits==0u)return environment*hit.filterRGB;
+#if REFLECT_STEPS > 10
+vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment,float sky,float weight){
+ SurfaceHit hit=intersectScene(p,R,budget,48.,ivec3(-1));
+ if(hit.bits==0u){
+    return distantBounce(p,R,hit.t,environment,sky)*hit.filterRGB;
+ }
+ if(voxelId(hit.bits)==18){
+   vec3 pos=p+R*hit.t+hit.normal*.002;
+   vec3 incoming=skyLight()*.38*sky+fluxAt(pos)*.12;
+   float nl=sat(dot(hit.normal,lightDir()));
+   if(nl>.001)incoming+=solarLight()*nl*shadowSample(shadowCoord(pos))*cloudShadow(pos)/PI;
+   #if REFLECT_STEPS >= 40
+   if(weight>.06)incoming+=pointLights(pos,hit.normal,-R,vec3(.04),.8,.5,LOCAL_SOURCES,false).diffuse;
+   else incoming+=fluxAt(pos)*.28;
+   #else
+   incoming+=fluxAt(pos)*.28;
+   #endif
+  return hit.filterRGB*linearize(voxelTint(hit.bits))*incoming;
+ }
  vec3 q=p+R*hit.t;int face=faceOf(hit.normal);ivec3 at=faceAt(hit.cell,face);
  uint facet=texelFetch(lfFacets,at,0).r;
  vec3 color=readRadiance(hit,false);vec3 albedo=linearize(facetColor(facet,hit.bits));
@@ -43,12 +60,38 @@ vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment){
  }
  vec3 selfLight=voxelEmission(hit.bits)*5.2*LAMP_GAIN;
  float code=float((facet>>15u)&255u)/255.;float gloss=1.-float((facet>>23u)&15u)/15.;
- if(facet!=0u&&rough<.28&&gloss>.56&&hit.t<15.&&code>.015){
-  vec3 secondary=reflect(R,hit.normal);
-   vec3 farSky=reflectedSky(q,secondary,float((facet>>27u)&15u)/15.);
-  RayResult nextRay=traceGrid(q+hit.normal*.046,secondary,min(budget,18),13.,farSky);
-  color+=nextRay.rgb*schlick(materialF0(albedo,code),-dot(R,hit.normal))*gloss*gloss;
- }
+  if(facet!=0u&&rough<.34&&gloss>.56&&code>.015){
+   vec3 throughput=schlick(materialF0(albedo,code),-dot(R,hit.normal))*sq(gloss);
+   color*=1.-throughput;
+   vec3 pos=q,normal=hit.normal,dir=R;
+   float sky=float((facet>>27u)&15u)/15.;
+   const int depth=REFLECT_STEPS>=40?8:(REFLECT_STEPS>=18?4:2);
+   float energyFloor=max(mix(.004,.019,smoothstep(.04,.34,rough)),.001/max(.001,weight));
+   for(int i=0;i<depth;i++){
+    if(max(throughput.r,max(throughput.g,throughput.b))<energyFloor)break;
+    dir=reflect(dir,normal);pos+=normal*.002;
+    float remaining=max(throughput.r,max(throughput.g,throughput.b));
+    int steps=max(6,int(float(budget)*mix(.48,1.,smoothstep(.02,.26,remaining))));
+    SurfaceHit h=intersectScene(pos,dir,steps,48.,ivec3(-1));
+    throughput*=h.filterRGB;
+    if(h.bits==0u){
+     color+=throughput*distantBounce(pos,dir,h.t,reflectedSky(pos,dir,sky),sky);break;
+    }
+    pos+=dir*h.t;normal=h.normal;
+    vec3 diffuse=readRadiance(h,false);
+    uint f=0u;
+    if(i+1<depth&&voxelId(h.bits)!=18)f=texelFetch(lfFacets,faceAt(h.cell,faceOf(normal)),0).r;
+    vec3 next=vec3(0.);
+    if(f!=0u){
+     sky=float((f>>27u)&15u)/15.;
+     float shine=1.-float((f>>23u)&15u)/15.;
+     vec3 F=materialF0(linearize(facetColor(f,h.bits)),float((f>>15u)&255u)/255.);
+     next=schlick(F,-dot(dir,normal))*sq(shine);
+    }
+    color+=throughput*(diffuse*(1.-next)+voxelEmission(h.bits)*5.2*LAMP_GAIN);
+    throughput*=next;
+   }
+  }
   vec3 outgoing=color+selfLight;
   #if LF_WORLD == 0
    // Reduce the hard switch between the last reflected cell and distant haze.
@@ -57,11 +100,12 @@ vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment){
   #endif
   return outgoing*hit.filterRGB;
 }
+#endif
 // Project origin and direction once. Only fetch a reconstructed depth on a possible crossing.
 vec3 rayUV(vec4 start,vec4 slope,float t){
  vec4 c=start+t*slope;return c.xyz/max(c.w,.00001)*.5+.5;
 }
-vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter){
+vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight){
  vec3 screen=vec3(0.);float confidence=0.;
 #if REFLECT_STEPS > 0
  float distanceEye=length(p-eyeOrigin());
@@ -87,10 +131,12 @@ vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter){
     float gap=abs(hitZ-(startV.z+hi*dirV.z));
     float allowance=.045+.004*abs(hitZ)+stepSize*.084;
     if(gap>allowance*2.)break;
-    confidence=smoothstep(.006,.081,min(border.x,border.y))*smoothstep(.025,.21,hi)*(1.-smoothstep(allowance,allowance*2.,gap));
-    screen=textureLod(colortex4,at,0.).rgb;
-    // Prefilter only resolvable rough lobes. A mirror still needs just one color fetch.
     float spread=min(5.,sq(rough)*viewHeight*.054*hi/max(-hitZ,.2));
+    // Fade the full rough footprint before any tap crosses the screen edge.
+    vec2 margin=border-spread*pixel();
+    confidence=smoothstep(.006,.081,min(margin.x,margin.y))*smoothstep(.025,.21,hi)*(1.-smoothstep(allowance,allowance*2.,gap));
+    if(confidence<=0.)break;
+    screen=textureLod(colortex4,at,0.).rgb;
     if(spread>.55){
       // Reject unrelated silhouettes in the rough lobe. Reuse the hit's
       // depth and keep a sharp centre, even at a partially visible edge.
@@ -112,14 +158,28 @@ vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter){
   }
   prev=t;t+=stepSize;stepSize*=1.18;
  }
- if(confidence>.995)return screen;
+ if((1.-confidence)*weight<.0008&&confidence>.85)return screen;
 #endif
  vec3 environment=reflectedSky(p,R,sky);
-#if REFLECT_STEPS > 0
+#if REFLECT_STEPS > 10
  float trust=gridWeight(p);
- if(confidence<.995&&trust>.01){
+  vec3 skyOnly=environment;
+  if(trust<.999&&outerWeight(p)>.01)
+   environment=mix(environment,distantBounce(p,R,0.,skyOnly,sky),outerWeight(p));
+  if(trust>.01&&(REFLECT_STEPS>=28||weight*(1.-confidence)>.038)){
   int budget=int(mix(float(RAY_STEPS)*1.45,min(15.,float(RAY_STEPS)),smoothstep(.32,.58,rough)));
-   vec3 hit=worldReflection(p,R,rough,budget,environment);
+   float wing=0.;vec3 cone=vec3(0.);
+   #if REFLECT_STEPS >= 28
+    wing=.48*smoothstep(.22,.4,rough)*(1.-smoothstep(.55,.72,rough))*(1.-smoothstep(.7,.95,confidence));
+    if(wing*weight*(1.-confidence)<.001)wing=0.;
+    if(wing>0.)cone=unit(cross(R,abs(R.y)<.95?vec3(0,1,0):vec3(1,0,0)))*(.24*sq(rough));
+   #endif
+   vec3 hit=vec3(0.);
+   for(int tap=0;tap<(wing>0.?3:1);tap++){
+    vec3 ray=tap==0?R:unit(R+(tap==1?cone:-cone));
+    float w=tap==0?1.-wing:.5*wing;
+    hit+=worldReflection(p,ray,rough,budget,skyOnly,sky,weight*w*(1.-confidence))*w;
+   }
   environment=mix(environment,hit,trust);
  }
 #endif

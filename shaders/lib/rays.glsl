@@ -1,38 +1,52 @@
 #ifndef LF_RAYS
 #define LF_RAYS
 #include "/lib/transport.glsl"
-uniform sampler3D lfLightA, lfLightB;
-#include "/lib/transmission.glsl"
+#include "/lib/flux.glsl"
+#include "/lib/sun_sample.glsl"
 uniform int heldItemId, heldItemId2, heldBlockLightValue, heldBlockLightValue2;
-vec3 fluxAt(vec3 p){
- vec3 uv=gridPoint(p)/vec3(GRID);
- return (frameCounter%2==0?textureLod(lfLightA,uv,0.):textureLod(lfLightB,uv,0.)).rgb*gridWeight(p)*LAMP_GAIN;
-}
-vec3 shadowSample(vec3 s){
- if(!inside(s.xy)||s.z<0.||s.z>1.)return vec3(1.);
- return transmittedSun(s);
-}
 vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
 #if LF_WORLD == -1
  return vec3(0.);
 #else
- float facing=abs(dot(n,lightDir()));
- vec3 s=shadowCoord(p+n*(.025+.072*(1.-facing)));
- s.z-=.00017;
- vec3 vis=vec3(0.);
- float angle=6.28318*rnd;
- float penumbra=clamp((s.z-textureLod(shadowtex1,s.xy,0.).r)*41.,0.,1.72);
- // Preserve the filter radius in every budget. Only the disc quadrature changes.
- const int taps=GI_RAYS==1?3:(GI_RAYS==2?5:(GI_RAYS==3?8:12));
- for(int i=0;i<taps;i++){
-  vec2 off=vec2(cos(angle),sin(angle))*sqrt(float(i)/float(taps-1))*(.94+penumbra)/float(shadowMapResolution);
-  vis+=shadowSample(s+vec3(off,0.));angle+=2.39996;
+ vec3 s=shadowCoord(p);
+ vec2 size=vec2(textureSize(shadowtex0,0));
+ vec2 grid=s.xy*size-.5,base=floor(grid);
+ vec2 w=mix(fract(grid),smoothstep(vec2(.09),vec2(.91),fract(grid)),.38);
+ vec2 axis=vec2(shadowProjection[0].x,shadowProjection[1].y);
+ vec2 plane=shadowUnproject(s.xy);
+ vec3 normal=mat3(shadowModelView)*n;
+ vec2 gradient=-normal.xy*sign(normal.z)/max(.18,abs(normal.z));
+ float scale=abs(shadowProjection[2].z)*.5;
+ vec3 vis=vec3(0.);float gap=0.;
+ // Compare at exact texel centres before interpolation. The receive plane
+ // follows slopes, so contact edges need only a small depth offset.
+ for(int i=0;i<4;i++){
+  vec2 side=vec2(i&1,i>>1);
+  vec2 uv=(base+side+.5)/size;
+  vec2 delta=(shadowUnproject(uv)-plane)/axis;
+  float bias=.0075+.34*length(delta)+.005*(1.-abs(normal.z));
+  float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-bias*scale;
+  vec2 weights=mix(1.-w,w,side);
+  vis+=shadowSample(vec3(uv,z))*weights.x*weights.y;
+  float blocker=textureLod(shadowtex1,uv,0.).r;
+  gap=max(gap,max(0.,z-blocker)/max(.00001,scale));
  }
+ // The inner edge is always dominant. Only a thin outer rim receives
+ // finite-disc light, even when a distant tree shadows a close receiver.
+ float radius=mix(.18,.72,smoothstep(.03,3.8,gap));
+ vec3 rim=vec3(0.);
+ for(int i=0;i<4;i++){
+  vec2 offset=(vec2(i&1,i>>1)*2.-1.)*radius/size;
+  vec2 delta=(shadowUnproject(s.xy+offset)-plane)/axis;
+  float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-scale*(.013+.64*length(delta));
+  rim+=shadowSample(vec3(s.xy+offset,z));
+ }
+ vis=mix(vis,rim*.25,.18);
  float border=smoothstep(.41,.499,max(abs(s.x-.5),abs(s.y-.5)));
  #if LF_WORLD == 1
   sky=1.;
  #endif
- return mix(vis/float(taps),vec3(smoothstep(.78,1.,sky)),border);
+ return mix(vis,vec3(smoothstep(.78,1.,sky)),border);
 #endif
 }
 struct RayResult{vec3 rgb;vec3 transmittance;float distanceHit;float valid;};
@@ -45,13 +59,30 @@ RayResult traceGrid(vec3 p,vec3 d,int limitSteps,float rangeLimit,vec3 miss){
 vec3 heldLight(vec3 p,vec3 n){
 #ifdef HAND_LIGHT
  int power=max(heldBlockLightValue,heldBlockLightValue2);
- if(power<1||dot(p,p)>170.)return vec3(0.);
+ if(power<1)return vec3(0.);
  bool left=heldBlockLightValue2>heldBlockLightValue;
  int id=left?heldItemId2:heldItemId;
- vec3 l=eyeOrigin()+mat3(gbufferModelViewInverse)*vec3(left?-.36:.36,-.29,-.44)-p;
- float dist=length(l);vec3 d=unit(l);vec3 T=vec3(1.);
- if(dist>1.25&&gridWeight(p)>.1)T=segmentVisibility(p+n*.045,p+l,ivec3(-1));
- return T*lampColor(id)*sq(float(power)/15.)*max(.04,dot(n,d))*7.2*LAMP_GAIN/(.86+dist*dist);
+ // Anchor at the shoulder. Rotating the offset by pitch can put the flame
+ // inside the player's arm, blocking the entire path to the ground.
+ vec3 right=unit(vec3(gbufferModelViewInverse[0].x,0.,gbufferModelViewInverse[0].z));
+ vec3 forward=cross(vec3(0.,1.,0.),right);
+ vec3 source=eyeOrigin()+right*(left?-.36:.36)+forward*.52-vec3(0.,.32,0.);
+ vec3 l=source-p;float d2=dot(l,l);
+ if(d2>=169.)return vec3(0.);
+ float falloff=sq(1.-d2/169.)/(.86+d2);
+ vec3 origin=p+n*.006;
+ // A small flame subtends a finite angle. The projected footprint closes
+ // at contact. Use a fixed disk so stationary shadows never crawl.
+ vec3 axis=unit(l),u=unit(cross(axis,abs(axis.y)>.94?vec3(1,0,0):vec3(0,1,0)));
+ vec3 v=cross(axis,u),T=vec3(0.);
+ const int samples=RAY_STEPS>=40?6:(RAY_STEPS>=28?4:(RAY_STEPS>=20?3:2));
+ for(int i=0;i<samples;i++){
+  float a=6.2831853*(float(i)+.09)/float(samples);
+  vec3 offset=.033*(cos(a)*u+sin(a)*v);
+  T+=segmentVisibility(origin,source+offset,ivec3(-1));
+ }
+ T/=float(samples);
+ return T*lampColor(id)*sq(float(power)/15.)*max(.04,dot(n,unit(l)))*7.2*LAMP_GAIN*falloff;
 #else
  return vec3(0.);
 #endif

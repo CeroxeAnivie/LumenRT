@@ -2,8 +2,8 @@
 
 ## 安装
 
-1. 按[版本表](compatibility.md)安装 Fabric、Fabric API、Iris 和 Sodium。使用 26.4 系列时，将图形后端切换为 OpenGL，重启游戏。
-2. 下载 [LumenRT-1.0.0-rc3.zip](https://github.com/CeroxeAnivie/LumenRT/releases/download/v1.0.0-rc3/LumenRT-1.0.0-rc3.zip)。
+1. 按[版本表](compatibility.md)安装 Fabric、Fabric API、Iris 和 Sodium。26.3 至 26.4.1 可选 Vulkan 或 OpenGL；更早版本使用 OpenGL。切换后重启。
+2. 不要解压 `LumenRT-1.0.0-rc6.zip`。升级时可先在 Iris 中导出原有设置，选中 RC6 后再导入。
 3. 在「视频设置 → 光影包」中点击「打开光影包文件夹」，将压缩包放入当前实例的文件夹。
 4. 在列表里选中 LumenRT，点「应用」。首次启用时默认使用「性能优先」。
 

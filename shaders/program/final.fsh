@@ -1,3 +1,4 @@
+#define LF_SHADOW_DIRECTIVES
 #include "/lib/common.glsl"
 /*
 const int colortex0Format = RGBA16F;
@@ -12,11 +13,16 @@ const int colortex8Format = RGBA16F;
 const int colortex9Format = R16F;
 const int colortex10Format = RGBA16F;
 const int colortex11Format = RGBA16F;
+const int colortex12Format = RGBA16F;
+const int colortex13Format = RGBA16F;
+const int colortex14Format = RGBA16F;
+const int colortex15Format = RGBA16F;
 */
 const vec4 colortex3ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
 const vec4 colortex6ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
 uniform sampler2D colortex7,colortex8,colortex9,depthtex0,colortex3;
 uniform float centerDepthSmooth;
+uniform sampler2D lfPalette;
 in vec2 uv;
 layout(location=0) out vec4 displayColor;
 vec3 lens(vec2 st){
@@ -50,27 +56,65 @@ vec3 lens(vec2 st){
  }
  return c;
 }
+vec3 paletteTexel(ivec3 q){return texelFetch(lfPalette,ivec2(q.x+16*q.z,q.y),0).rgb;}
+vec3 lookupFilm(vec3 c){
+ vec3 v=sat(c)*15.;ivec3 lo=min(ivec3(v),ivec3(14));vec3 f=v-vec3(lo);
+ vec3 color=vec3(0.);
+ for(int i=0;i<8;i++){
+  ivec3 off=ivec3(i&1,(i>>1)&1,i>>2);vec3 w=mix(1.-f,f,vec3(off));
+  color+=paletteTexel(lo+off)*(w.x*w.y*w.z);
+ }
+ return color;
+}
+vec3 daylightWhite(float kelvin){
+ // Planckian locus in CIE xy, transformed to linear sRGB.
+ float u=1000./kelvin;
+ float x=kelvin<=4000.?((-.2661239*u-.2343589)*u+.8776956)*u+.17991:
+                         ((-3.0258469*u+2.1070379)*u+.2226347)*u+.24039;
+ float y=kelvin<=4000.?((-0.9549476*x-1.37418593)*x+2.09137015)*x-.16748867:
+                        ((3.081758*x-5.8733867)*x+3.75112997)*x-.37001483;
+ vec3 xyz=vec3(x,y,1.-x-y)/y;
+ return max(vec3(.05),vec3(dot(xyz,vec3(3.2406,-1.5372,-.4986)),dot(xyz,vec3(-.9689,1.8758,.0415)),dot(xyz,vec3(.0557,-.204,1.057))));
+}
 vec3 grade(vec3 x){
  x=max(vec3(0.),x);
  float l=lum(x);vec3 shadows=vec3(.953,1.008,1.06),highs=vec3(1.042,1.006,.957);float saturation=1.048;
 #if COLOR_STYLE == 1
- shadows=vec3(.96,.97,1.06);highs=vec3(1.16,1.02,.82);saturation=1.07;
+  shadows=vec3(.949,.989,1.077);highs=vec3(1.142,1.019,.851);saturation=1.056;
 #elif COLOR_STYLE == 2
  shadows=vec3(.84,.965,1.16);highs=vec3(.98,1.02,1.07);saturation=.82;
 #elif COLOR_STYLE == 3
  shadows=vec3(1.);highs=vec3(1.);saturation=1.;
 #endif
  float lightWeight=smoothstep(.018,.86,l);
- vec3 palette=mix(shadows,highs,lightWeight);
+  vec3 palette=mix(shadows,highs,lightWeight);
+  #if COLOR_STYLE == 1
+   // Warm diffuse midtones without turning white skies or blue lights yellow.
+   float cool=smoothstep(.02,.52,(x.b-x.r)/(.035+l));
+   palette=mix(palette,vec3(1.),max(.75*cool,.84*smoothstep(1.35,6.,l)));
+   saturation=mix(saturation,1.,smoothstep(.86,3.,l));
+  #endif
  x*=mix(vec3(1.),palette,STYLE_MIX);
  saturation=mix(1.,saturation,STYLE_MIX);
  float warm=WARMTH+mix(DARK_WARMTH,LIGHT_WARMTH,lightWeight);
+ #if LF_WORLD == -1
+  warm+=NETHER_WARMTH;
+ #elif LF_WORLD == 1
+  warm+=END_WARMTH;
+ #endif
  vec3 balance=exp2(vec3(.32*warm+.08*TINT_SHIFT,-.16*TINT_SHIFT,-.32*warm+.08*TINT_SHIFT));
+  #if WHITE_KELVIN != 6500
+   balance*=daylightWhite(6500.)/daylightWhite(float(WHITE_KELVIN));
+  #endif
  vec3 dark=vec3(DARK_RED,DARK_GREEN,DARK_BLUE)*DARK_GAIN;
  vec3 light=vec3(LIGHT_RED,LIGHT_GREEN,LIGHT_BLUE)*LIGHT_GAIN;
  x*=balance*mix(dark,light,lightWeight);
  // Smooth highlight roll-off: preserve the tint of flames, warm metal and cold emissives.
  float peak=max(x.r,max(x.g,x.b));
+ x*=1.+SHADOW_RECOVERY*.82*exp(-13.*lum(x));
+ float excess=max(peak-.62,0.);
+ x/=1.+HIGHLIGHT_RECOVERY*.45*excess/(1.+.15*excess);
+ x=mix(x,x/(1.+.085*max(vec3(0.),x-.9)),SHOULDER);
  x=mix(x,vec3(lum(x)),.044*smoothstep(1.65,7.,peak));
  vec3 film=(x*(2.25*x+.15))/(x*(2.17*x+.70)+.18);
  #if COLOR_STYLE == 0
@@ -85,17 +129,42 @@ vec3 grade(vec3 x){
    film*=1.+STYLE_MIX*.105*(1.-smoothstep(.012,.095,key))-STYLE_MIX*.046*smoothstep(.048,.22,key)*(1.-smoothstep(.22,.8,key));
   saturation=mix(saturation,1.,smoothstep(.78,2.45,peak));
  #endif
- float gray=lum(film);
- float limit=(1.-gray)/max(.0001,max(film.r,max(film.g,film.b))-gray);
+  // Preserve a small amount of headroom for the brightest clouds and lamp
+  // cores. The knee joins the film curve with matching value and slope.
+  float top=max(film.r,max(film.g,film.b));
+  if(top>.90&&SHOULDER>0.){
+   float tail=top-.90;
+   float rolled=.90+tail/(1.+10.*tail);
+   film*=mix(1.,rolled/top,SHOULDER);
+  }
+   float gray=lum(film);
+ float chromaRange=max(film.r,max(film.g,film.b))-min(film.r,min(film.g,film.b));
+ saturation*=1.+VIBRANCE*sq(1.-sat(chromaRange/max(.02,gray)));
+  float limit=(1.-gray)/max(.0001,max(film.r,max(film.g,film.b))-gray);
+  limit=min(limit,gray/max(.00001,gray-min(film.r,min(film.g,film.b))));
   film=mix(vec3(gray),film,clamp(limit,0.,saturation*COLOR_SATURATION));
   vec3 encoded=pow(sat(film),vec3(1./DISPLAY_GAMMA));
+ float t=lum(encoded),u=1.-t;
+ float offset=4.*t*u*(LOW_CURVE*u*u+1.5*MID_CURVE*t*u+HIGH_CURVE*t*t);
+ encoded+=offset;
   if(TONE_CONTRAST!=1.)encoded=(encoded-.5)*TONE_CONTRAST+.5;
+ if(LUT_MIX>0.)encoded=mix(encoded,lookupFilm(encoded),LUT_MIX);
   return sat(encoded);
 }
 void main(){
+ #if DEBUG_VIEW == 0
  vec3 c=lens(uv);float exposure=texelFetch(colortex9,ivec2(0),0).r;
+ #if LF_WORLD == -1
+  exposure*=NETHER_LEVEL;
+ #elif LF_WORLD == 1
+  exposure*=END_LEVEL;
+ #else
+  exposure*=mix(CAVE_LEVEL,mix(NIGHT_LEVEL,DAY_LEVEL,day()),smoothstep(.02,.72,float(eyeBrightnessSmooth.y)/240.));
+ #endif
  c=grade(c*exposure*EXPOSURE);
- if(DEBUG_VIEW!=0)c=pow(sat(textureLod(colortex7,uv,0.).rgb),vec3(.45454545));
+ #else
+ vec3 c=pow(sat(textureLod(colortex7,uv,0.).rgb),vec3(.45454545));
+ #endif
  c+=(hash12(gl_FragCoord.xy)-.5)/255.;
   c=sat(c);
   if(DEBUG_VIEW==0)c=mix(vec3(OUTPUT_BLACK),vec3(OUTPUT_WHITE),c);

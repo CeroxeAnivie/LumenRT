@@ -1,5 +1,5 @@
 #include "/lib/common.glsl"
-#include "/lib/rays.glsl"
+#include "/lib/flux.glsl"
 #if defined(LF_ENTITY) && defined(LAB_PBR)
 #include "/lib/labpbr.glsl"
 #include "/lib/optics.glsl"

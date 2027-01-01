@@ -12,6 +12,24 @@ vec3 lampColor(int id){
  if(id==17)return vec3(.33,1.,.51);
  return vec3(1.,.39,.098);
 }
+// Iris 1.6 submits only the three signed midpoint bytes. The default
+// fourth component of a vec4 vertex attribute is 1, not emission.
+float blockEmission(int model,int id,float vertexLevel){
+ #if defined(IRIS_FEATURE_BLOCK_EMISSION_ATTRIBUTE) || !defined(MC_VERSION)
+  return sat(vertexLevel/15.);
+ #else
+  if(isMelt(id)||id==25)return 1.;
+  if(id==10)return model==138?14./15.:1.;
+  if(id==11)return 10./15.;
+  if(id==13)return model==77?6./15.:1.;
+  if(id==14)return model==78?13./15.:1.;
+  if(id==15)return 7./15.;
+  if(id==16)return .68;
+  if(id==17)return .8;
+  if(id==21)return .2;
+  return 0.;
+ #endif
+}
 float glowLevel(int id,float e){
  if(id==16)return max(e,.38);
  if(id==15&&e<.01)return .0;

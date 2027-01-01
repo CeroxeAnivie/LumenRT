@@ -2,16 +2,9 @@
 #define LF_GEOMETRY
 #include "/lib/material.glsl"
 uniform usampler3D lfGrid,lfLights;
-// Face numbers: +X -X +Y -Y +Z -Z. The normal at a grazing corner is the first crossed axis.
-int faceOf(vec3 n){
- vec3 a=abs(n);int axis=a.x>=max(a.y,a.z)?0:(a.y>=a.z?1:2);
- return 2*axis+(n[axis]<0.?1:0);
-}
-vec3 faceNormal(int face){
- vec3 axis=face<2?vec3(1,0,0):(face<4?vec3(0,1,0):vec3(0,0,1));
- return (face&1)==0?axis:-axis;
-}
-ivec3 faceAt(ivec3 cell,int face){return cell+ivec3(0,0,GRID.z*face);}
+uniform sampler2D lfAtlas;
+#include "/lib/detail.glsl"
+#include "/lib/faces.glsl"
 vec3 cellCenter(ivec3 c){return vec3(c-HALF_GRID)+.5-fract(cameraPosition);}
 bool openVoxel(uint b){int id=voxelId(b);return b==0u||passing(id)||id==19||id==20;}
 vec3 filterVoxel(uint b,float len){
@@ -21,6 +14,26 @@ vec3 filterVoxel(uint b,float len){
  return vec3(.48,.67,.31)*(.73+.27*c);
 }
 struct SurfaceHit { uint bits; ivec3 cell; vec3 normal; float t; vec3 filterRGB; };
+// Measure the length inside contiguous transparent cells. Adjacent coloured
+// panes can share an IOR without sharing their absorption spectrum.
+float solidPath(vec3 p,vec3 d,int family,float limit,out vec3 transmission,out vec3 exitNormal){
+ vec3 g=gridPoint(p);vec3 s=mix(vec3(-1.),vec3(1.),greaterThanEqual(d,vec3(0.)));
+ vec3 dt=1./max(abs(d),vec3(1e-8));float t=0.;
+ transmission=vec3(1.);exitNormal=vec3(0.);
+ for(int i=0;i<24&&t<limit;i++){
+  ivec3 c=ivec3(floor(g+d*(t+.0001)));if(!inGrid(c))break;
+  uint b=texelFetch(lfGrid,c,0).r;if(voxelId(b)!=family)break;
+  vec3 dist=(vec3(c)+max(s,vec3(0.))-g)*s*dt;
+  dist=mix(dist,vec3(1e9),lessThan(abs(d),vec3(1e-8)));
+  float endT=min(dist.x,min(dist.y,dist.z));
+  float len=max(0.,min(limit,endT)-t);
+  transmission*=paneTransmission(family,voxelTint(b),len);
+  exitNormal=endT<limit?faceNormal(faceOf(s*vec3(lessThanEqual(dist,vec3(endT))))):vec3(0.);
+  t=min(limit,max(endT,t+.0001));
+ }
+ return t;
+}
+#include "/lib/distant.glsl"
 // A finite segment, not a ray of infinite length. A source cell is excluded only for a light query.
 SurfaceHit intersectScene(vec3 p,vec3 d,int steps,float limit,ivec3 source){
  SurfaceHit hit=SurfaceHit(0u,ivec3(0),vec3(0.),limit,vec3(1.));
@@ -33,7 +46,7 @@ SurfaceHit intersectScene(vec3 p,vec3 d,int steps,float limit,ivec3 source){
  vec3 n=-d;float enter=0.;
  ivec3 group=ivec3(-1);uint occupied=255u;
  for(int i=0;i<steps;i++){
-  if(all(equal(c,source)))break;
+   bool endCell=all(equal(c,source));
   // Long paths: skip proven-empty chunks, never skip a filter, partial
   // block or light. Derive all crossings from the original DDA distances;
   // do not nudge the ray past a nearly coincident thin face.
@@ -41,12 +54,17 @@ SurfaceHit intersectScene(vec3 p,vec3 d,int steps,float limit,ivec3 source){
    ivec3 nextGroup=c>>2;
    if(any(notEqual(group,nextGroup))){group=nextGroup;occupied=texelFetch(lfLights,occupancyAt(group),0).r;}
    if((occupied&octantBit(c))==0u){
-    int span=occupied==0u?4:2;
+     int span=occupied==0u?4:2;
+     if(occupied==0u&&limit-enter>5.){
+      uint macroBits=texelFetch(lfLights,nearBrick(c),0).r;
+      if(macroBits==0u)span=16;
+      else if((macroBits&octantBit(c>>2))==0u)span=8;
+     }
     ivec3 local=c&(span-1);
     ivec3 left=local+(ivec3(span-1)-2*local)*ivec3(greaterThan(dir,ivec3(0)));
     vec3 endEdge=edge+vec3(left)*dt;
     float exitT=min(endEdge.x,min(endEdge.y,endEdge.z));
-    if(exitT>=limit)break;
+     if(exitT>=limit)return hit;
     ivec3 jump=clamp(ivec3(floor((vec3(exitT)-edge)/dt))+1,ivec3(0),left);
     bvec3 exits=lessThanEqual(endEdge,vec3(exitT));
     jump+=(left+1-jump)*ivec3(exits);
@@ -57,7 +75,17 @@ SurfaceHit intersectScene(vec3 p,vec3 d,int steps,float limit,ivec3 source){
   }
   float leave=min(limit,min(edge.x,min(edge.y,edge.z)));
   uint b=texelFetch(lfGrid,c,0).r;
-  if(b!=0u&&leave>enter){
+  uint head=detailHead(c);
+  if(head!=0u&&head<=DETAIL_CAP){
+   float best=leave+.0001;vec3 N;uint tint;bool partial;
+   if(detailHit(head,p,d,enter,best,N,tint,partial)){
+    hit.bits=tint;hit.cell=c;hit.normal=N;hit.t=best;return hit;
+   }
+   if(partial)b=0u;
+  }
+   // Ignore only the emitter proxy, not an entity between it and the receiver.
+   if(endCell)break;
+   if(b!=0u&&leave>enter){
    int id=voxelId(b);
    if(passing(id))hit.filterRGB*=filterVoxel(b,leave-enter);
    else{
@@ -81,12 +109,15 @@ SurfaceHit intersectScene(vec3 p,vec3 d,int steps,float limit,ivec3 source){
     }
    }
   }
-  if(leave>=limit)break;
+   if(leave>=limit)return hit;
   vec3 axes=vec3(lessThanEqual(edge,vec3(leave)));ivec3 crossStep=ivec3(axes)*dir;
   enter=leave;edge+=axes*dt;c+=crossStep;n=-vec3(crossStep);
   if(!inGrid(c))break;
  }
- return hit;
+  // On exhaustion the next volume must resume at the last visited face,
+  // not at the requested distance. The intervening cells are untested.
+  hit.t=min(limit,enter);
+  return hit;
 }
 vec3 segmentVisibility(vec3 a,vec3 b,ivec3 source){
  vec3 diff=b-a;float dist=length(diff);if(dist<.002)return vec3(1.);

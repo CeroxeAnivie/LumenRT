@@ -10,6 +10,9 @@ in vec3 worldPos;
 flat in int family;
 flat in float emission;
 uniform sampler2D gtexture;
+#ifdef LF_TERRAIN
+flat in int surfaceFlags;
+#endif
 uniform float alphaTestRef;
 #ifdef LF_TERRAIN
 uniform usampler3D lfGrid;
@@ -37,7 +40,8 @@ layout(location=3) out vec4 materialOut;
 void main(){
  vec2 st=texUV;vec2 dx=dFdx(st),dy=dFdy(st);
  vec3 n=unit(worldNormal);float ao=1.;float motion=0.;
- vec3 geom=unit(cross(dFdx(worldPos),dFdy(worldPos)));
+ vec3 worldDx=dFdx(worldPos),worldDy=dFdy(worldPos);
+ vec3 geom=unit(cross(worldDx,worldDy));
  if(dot(n,n)<.5)n=geom;
  if(dot(n,worldPos-eyeOrigin())>0.)n=-n;
  float rough=baseRough(family),e=emission;
@@ -46,7 +50,7 @@ void main(){
  float sss=family==4?.72:(family==5?.95:(family==6?.18:0.));
  bool mapped=false;float microShadow=1.;
  #ifdef LAB_PBR
- mat3 frame=cotangentFrame(n,dFdx(worldPos),dFdy(worldPos),dx,dy);
+ mat3 frame=cotangentFrame(n,worldDx,worldDy,dx,dy);
  vec4 nr=textureGrad(normals,st,dx,dy);
  #ifdef LF_TERRAIN
  if(RELIEF_STEPS>0&&nr.a<.998&&family!=4&&family!=5&&family!=18){
@@ -87,6 +91,26 @@ void main(){
 #endif
  if(alpha<max(.1,alphaTestRef))discard;
  #ifdef LF_TERRAIN
+ if(!mapped){
+  float tone=lum(base);
+  if(family==6||family==62){
+   float ice=hash12(floor((worldPos+cameraPosition).xz*16.));
+   rough=mix(.83,.57,smoothstep(.88,.99,ice));sss=max(sss,.38);
+   f0=.023;
+  }else if(family==4||family==5){
+   rough=.69-.18*sat(tone);pore=.04;f0=.032;
+  }else if(family==7){
+   rough=clamp(.32-.135*tone,.17,.32);
+  }else if((surfaceFlags&2)!=0){
+   float grain=smoothstep(.035,.48,tone);
+   pore=mix(.46,.24,grain);f0=.034;
+   rough=mix(.78,.57,grain);
+  }else if(family==0){
+   float grain=sat(.5+2.*(base.r-base.b));
+   pore=clamp(.29+.14*grain-.22*tone,.11,.53);
+   rough=.89-.16*sat(tone*1.7);
+  }
+ }
  if(isMelt(family)||family==25){
   meltSurface(family,worldPos+cameraPosition,geom,mapped,base,n,rough,e);
    motion=.14;
@@ -117,10 +141,14 @@ void main(){
  #endif
  float film=0.;
 #if LF_WORLD == 0 && defined(LF_TERRAIN)
- if(wetness>.001&&!pot(family)&&!isMelt(family)&&biome_precipitation==1&&family!=4&&family!=5&&family!=6&&e<.01&&n.y>.05&&lm.y>.79){
+ if(RAIN_FILM>0.&&wetness>.001&&!pot(family)&&!isMelt(family)&&biome_precipitation==1&&family!=4&&family!=5&&family!=6&&e<.01&&n.y>.05&&lm.y>.79&&geom.y>-.15){
   vec3 w=worldPos+cameraPosition;
-  float wet=smoothstep(.79,.99,lm.y)*wetness*sat(n.y+.15)*RAIN_FILM*rainExposure(worldPos+vec3(0,.07,0));
-  float puddle=smoothstep(.525,.68,fbm(w.xz*.48+floor(w.y)*.131))*smoothstep(.87,1.,n.y);
+   float relief=fbm(w.xz*.48+floor(w.y)*.131);
+   float puddle=smoothstep(.525,.68,relief)*smoothstep(.87,1.,geom.y);
+   // Depressions retain water after the exposed ridges have dried.
+   float drying=sat(wetness-rainStrength);
+   float retention=mix(1.,.48+1.26*puddle+.42*pore,drying);
+   float wet=smoothstep(.79,.99,lm.y)*sat(wetness*retention)*sat(geom.y+.15)*RAIN_FILM*rainExposure(worldPos+vec3(0,.07,0));
   film=sat(wet*(.25+puddle)*(1.-pore));
    float coat=sat(wet*(.5+puddle)*(1.-pore));
    rough=mix(rough,min(rough,.075),coat);
@@ -128,7 +156,7 @@ void main(){
     f0=mix(f0,.0204,film);
     base*=1.-sat(wet)*(.08+.39*pore);
    }
-  if(film>.35)n=waterNormal(n,w,true);
+   if(film>.15)n=unit(mix(n,waterNormal(n,w,true),smoothstep(.15,.68,film)));
  }
 #endif
  if(!mapped&&(family==10||family==11||family==15))e*=smoothstep(.16,.82,max(rgb.r,max(rgb.b,rgb.g)));

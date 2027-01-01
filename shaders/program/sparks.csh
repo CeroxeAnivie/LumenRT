@@ -7,7 +7,16 @@ const ivec3 workGroups = ivec3(12,8,12);
 layout(r32ui) uniform readonly uimage3D lfSparks;
 layout(rgba16f) uniform image3D lfSparkField,lfSparkHistory;
 layout(r32ui) uniform readonly uimage3D lfCells;
-vec3 sampleSpark(ivec3 c){return sparkInside(c)?sparkValue(imageLoad(lfSparks,c).r):vec3(0.);}
+uint sparkAt(ivec3 c){return sparkInside(c)?imageLoad(lfSparks,c).r:0u;}
+#if PARTICLE_LIGHTS>=2
+shared uint sparkTile[512];
+vec3 sampleSpark(ivec3 c){
+ ivec3 q=c-ivec3(gl_WorkGroupID)*4+2;
+ return sparkValue(sparkTile[q.x+8*q.y+64*q.z]);
+}
+#else
+vec3 sampleSpark(ivec3 c){return sparkValue(sparkAt(c));}
+#endif
 vec3 medium(ivec3 c){
  uint b=imageLoad(lfCells,c+HALF_GRID-SPARK_SIZE/2).r;
  if(b==0u)return vec3(1.);int id=voxelId(b);
@@ -30,6 +39,16 @@ void gather(ivec3 c,ivec3 o,float w,inout vec3 sum,inout float score,inout ivec3
 #endif
 void main(){
 #if PARTICLE_LIGHTS > 0
+ #if PARTICLE_LIGHTS>=2
+  // The stencil never reaches two halo cells on different axes. The
+  // historical direction below uses sparkAt, not the sparse tile.
+  for(int k=int(gl_LocalInvocationIndex);k<512;k+=64){
+   ivec3 q=ivec3(k&7,(k>>3)&7,k>>6);
+   ivec3 gap=max(max(ivec3(2)-q,q-5),ivec3(0));
+   if(gap.x+gap.y+gap.z<=2)sparkTile[k]=sparkAt(ivec3(gl_WorkGroupID)*4+q-2);
+  }
+  barrier();
+ #endif
  ivec3 c=ivec3(gl_GlobalInvocationID);vec3 sum=sampleSpark(c);
  float score=max(sum.r,max(sum.g,sum.b));ivec3 best=ivec3(0);
  vec3 T=medium(c);
@@ -55,11 +74,26 @@ void main(){
  ivec3 prev=c+ivec3(floor(cameraPosition)-floor(previousCameraPosition));
  if(HISTORY>.0&&frameCounter>2&&sparkInside(prev)&&distance(cameraPosition,previousCameraPosition)<3.&&any(greaterThan(T,vec3(.0)))){
   vec4 prior=even?imageLoad(lfSparkHistory,prev):imageLoad(lfSparkField,prev);
-  if(prior.a>=0.&&prior.a<=125.&&all(lessThanEqual(abs(prior.rgb),vec3(2.2)))){
+  if((score>0.||any(notEqual(prior,vec4(0.))))&&prior.a>=0.&&prior.a<=125.&&all(lessThanEqual(abs(prior.rgb),vec3(2.2)))){
    float dt=clamp(frameTime,.001,.1);
-   float rate=lum(outLight)>lum(prior.rgb)?10.:6.;
-   outLight=mix(prior.rgb,outLight,1.-exp(-rate*dt));
+   float peak=max(outLight.r,max(outLight.g,outLight.b));
+   float last=max(prior.r,max(prior.g,prior.b));
+   // A sprite crossing a cell boundary can change the winning direction
+   // without changing the ambient light. Keep that direction until the
+   // replacement is clearly stronger or the previous light has decayed.
+   float agreement=dot(unit(outLight),unit(prior.rgb));
+   bool sameHue=agreement>.94&&last>.004;
+   float rate=peak>last?mix(5.,12.,smoothstep(.20,.84,peak)):5.4;
+   if(peak<.001)rate=6.;
+   if(!sameHue&&peak>.14)rate=12.;
+   float blend=1.-exp(-rate*dt);
+   outLight=mix(prior.rgb,outLight,blend);
    if(tag==0.)tag=prior.a;
+   else if(sameHue&&peak<last*1.13&&prior.a>0.&&prior.a!=tag&&score<.09){
+    int id=int(prior.a)-1;
+    ivec3 former=c+ivec3(id%5,(id/5)%5,id/25)-2;
+    if(lum(sparkValue(sparkAt(former)))>.01)tag=prior.a;
+   }
    if(max(outLight.r,max(outLight.g,outLight.b))<.004){outLight=vec3(0.);tag=0.;}
   }
  }

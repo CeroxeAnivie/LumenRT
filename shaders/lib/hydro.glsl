@@ -5,24 +5,29 @@
 vec2 wakeField(vec3 p){
 #ifdef WAKE
  bool boat=isRiding&&vehicleInWater;
- if((!boat&&!feetInWater&&!inSwimmingAnimation)||isSpectator)return vec2(0.);
+ if(!playerDisplacesWater()||isSpectator)return vec2(0.);
  vec3 q=p+(boat?relativeVehiclePosition:relativeEyePosition);
- float radius=length(q.xz);
- if(radius>12.||abs(q.y)>(boat?.8:2.2))return vec2(0.);
+ float r2=dot(q.xz,q.xz);
+ if(r2>(boat?144.:16.)||abs(q.y)>(boat?.8:2.2))return vec2(0.);
  vec2 v=(cameraPosition-previousCameraPosition).xz/max(frameTime,.004);
  float speed=length(v);if(speed>32.)return vec2(0.);
  float energy=smoothstep(.17,boat?5.:2.7,speed);
  float t=frameTimeCounter;
  if(!boat){
-  float ring=exp(-radius*1.44)*(.1+energy);
-  return vec2(sin(radius*12.-t*6.)*ring*.045,ring*.32);
+  float radius=sqrt(r2);
+  float ring=exp(-radius*1.44)*(1.-smoothstep(3.,4.,radius));
+  float crest=sin(radius*12.-t*6.);
+  return vec2(crest*ring*(.1+energy)*.045,ring*energy*.42*smoothstep(.25,.92,crest));
  }
- vec2 face=vehicleLookVector.xz/max(.001,length(vehicleLookVector.xz));
- vec2 dir=mix(face,v/max(speed,.001),.29);
+ if(energy<=0.)return vec2(0.);
+ // Travel, not the bow, defines the downstream side when reversing or drifting.
+ vec2 dir=v/speed;
  float tail=-dot(q.xz,dir);float side=abs(dot(q.xz,vec2(dir.y,-dir.x)));
  float axis=side-.57-.31*tail;
- float env=energy*smoothstep(-.75,.8,tail)*exp(-max(0.,tail)*.28)*exp(-sq(axis)*3.);
- return env*vec2(.062*sin(11.*axis-t*3.7),.69);
+ if(tail<=-.75||abs(axis)>2.)return vec2(0.);
+ float env=energy*smoothstep(-.75,.8,tail)*(1.-smoothstep(110.,144.,r2))*exp(-max(0.,tail)*.28-sq(axis)*3.);
+ float crest=sin(11.*axis-t*3.7);
+ return env*vec2(.062*crest,.69*smoothstep(-.18,.75,crest));
 #endif
  return vec2(0.);
 }

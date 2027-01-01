@@ -12,7 +12,7 @@ layout(location=2) out vec4 lightOut;
 layout(location=3) out vec4 materialOut;
 #else
 /* RENDERTARGETS: 0,6 */
-#include "/lib/rays.glsl"
+#include "/lib/flux.glsl"
 uniform sampler2D depthtex1;
 layout(location=1) out vec4 reactive;
 #endif

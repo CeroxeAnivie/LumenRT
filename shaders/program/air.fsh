@@ -8,6 +8,7 @@ uniform sampler3D lfSparkLight,lfOldSparkLight;
 uniform sampler2D colortex1;
 #endif
 in vec2 uv;
+uniform sampler2D colortex15;
 uniform sampler2D depthtex0,colortex0,colortex3,colortex6;
 /* RENDERTARGETS: 0 */
 layout(location=0) out vec4 scene;
@@ -55,7 +56,11 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
  float integral=abs(dy)<.01?1.-.5*dy:(1.-exp(-dy))/dy;
  float heightFalloff=.31+.69*exp(-elevation*.021)*integral;
  float twilight=dusk();
- float densityAir=(.00125+.0029*twilight+.0058*rainStrength)*heightFalloff;
+  float densityAir=(.00125+.0029*twilight+.0058*rainStrength)*heightFalloff;
+  float evaporating=max(0.,wetness-rainStrength);
+  float weatherFront=fbm((cameraPosition.xz+d.xz*min(95.,dist*.54)-frameTimeCounter*vec2(1.25,.53))*.009);
+  float shower=rainStrength*smoothstep(.29,.74,weatherFront);
+  densityAir+=sky*(shower*(.003+.006*thunderStrength)*heightFalloff+.004*evaporating*exp(-.078*abs(elevation)));
  // A shallow layer close to sea level; no blanket fog in caves or above
  // the clouds. The integrated profile is stable through horizontal views.
  float valley=sq(sat(1.-abs(cameraPosition.y-64.+.36*d.y*dist)/27.));
@@ -72,6 +77,15 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
  float fog=max(1.-exp(-distFog*densityAir),endFog);
  vec3 scatter=vec3(0.);
 #if FOG_STEPS > 0
+ ivec2 size=textureSize(colortex15,0);vec2 tc=uv*vec2(size)-.5;float norm=0.;
+ for(int i=0;i<4;i++){
+  ivec2 off=ivec2(i&1,i>>1),at=clamp(ivec2(floor(tc))+off,ivec2(0),size-1);
+  vec4 tap=texelFetch(colortex15,at,0);vec2 w=1.-abs(fract(tc)-vec2(off));
+  float k=w.x*w.y*exp2(-abs(dist-tap.a)/(.32+.085*dist));
+  scatter+=tap.rgb*k;norm+=k;
+ }
+ if(norm>.01)scatter/=norm;
+ else{
  float tmax=min(dist,76.);float dt=tmax/float(FOG_STEPS);
  float j=fogPhase();
  vec3 l=lightDir();float mu=sat(dot(l,d));
@@ -96,8 +110,13 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
   #endif
   vec3 local=gridWeight(q)>.0?fluxAt(q):vec3(0.);
   local/=1.+lum(local)*.68;
-  float optical=densityAir*dt*(.45+1.1*u);
-  scatter+=exp(-t*densityAir)*(vis*beam+local*(.48+.64*rainStrength))*optical;
+  // Integrate the exact transmittance of each nonuniform interval. The
+  // jitter chooses a point inside it, not the amount of air in the ray.
+  float u0=float(i)/float(FOG_STEPS),u1=float(i+1)/float(FOG_STEPS);
+  float t0=tmax*u0*(.45+.55*u0),t1=tmax*u1*(.45+.55*u1);
+  float optical=exp(-densityAir*t0)-exp(-densityAir*t1);
+  scatter+=(vis*beam+local*(.48+.64*rainStrength))*optical;
+ }
  }
 #endif
  if(isSky)return c+scatter*.33;
@@ -126,7 +145,10 @@ void main(){
      ivec3 src=cell+ivec3(tag%5,(tag/5)%5,tag/25)-2+HALF_GRID-SPARK_SIZE/2;
      vec3 delta=cellCenter(src)-p;
      vec3 N=unit(mix(normal,-d,front));
-     particleLight*=segmentVisibility(p+N*.052,cellCenter(src),src)*(.15+.85*sat(dot(N,unit(delta))));
+      // A diffused field has no single point direction. Only its direct
+      // component should rotate when a different spark becomes dominant.
+      vec3 visibility=segmentVisibility(p+N*.052,cellCenter(src),src);
+      particleLight*=visibility*(.45+.55*sat(dot(N,unit(delta))));
     }else particleLight*=.15;
      c+=particleLight*(.078+.41*sqrt(clamp(c,vec3(0.),vec3(1.))));
    }

@@ -1,5 +1,6 @@
 #include "/lib/common.glsl"
-#include "/lib/geometry.glsl"
+#include "/lib/material.glsl"
+#include "/lib/faces.glsl"
 #include "/lib/hydro.glsl"
 #ifdef LF_TERRAIN
 in vec4 mc_Entity;
@@ -9,24 +10,38 @@ uniform sampler2D gtexture;
 #ifdef LAB_PBR
 uniform sampler2D specular;
 #endif
-layout(r32ui) uniform uimage3D lfCells,lfFaceData,lfFaceUV;
+layout(r32ui) uniform uimage3D lfCells,lfFaceData,lfFaceUV,lfOuter;
 #endif
-out vec2 texUV;
-out vec4 tint;
-flat out int family;
+out vec2 vertexUV;
+out vec4 vertexTint;
+flat out int vertexFamily;
+out vec3 vertexPos;
+flat out ivec3 parentCell;
+flat out int shapeFlags;
+#define texUV vertexUV
+#define tint vertexTint
+#define family vertexFamily
 void main(){
  vec4 v=gl_ModelViewMatrix*gl_Vertex;
  texUV=(gl_TextureMatrix[0]*gl_MultiTexCoord0).xy;
- tint=gl_Color;family=0;
+ tint=gl_Color;family=0;parentCell=ivec3(-1);shapeFlags=0;
 #ifdef LF_TERRAIN
  vec3 p=(shadowModelViewInverse*v).xyz;
-  int model=max(int(mc_Entity.x+.5),0);family=model&63;
+  int model=max(int(mc_Entity.x+.5),0);family=model&63;shapeFlags=model>>8;
  vec3 mid=at_midBlock.xyz/64.;
- ivec3 c=ivec3(floor(gridPoint(p+mid)));
+  ivec3 c=ivec3(floor(gridPoint(p+mid)));
+ parentCell=c;
   vec3 N=unit(mat3(shadowModelViewInverse)*gl_NormalMatrix*gl_Normal);
   int modelFamily=family;family=contentId(family,at_midBlock.y,N.y);
-  float power=pot(modelFamily)&&family==0?0.:glowLevel(family,sat(at_midBlock.w/15.));
- if(inGrid(c)&&family!=5&&family!=18){
+   float sourceLevel=blockEmission(model,family,at_midBlock.w);
+   float power=pot(modelFamily)&&family==0?0.:glowLevel(family,sourceLevel);
+ ivec3 outer=ivec3(floor(outerPos(p+mid)));
+ // A rectangular atlas quad has one extreme corner in the lower UV
+ // quadrant. Identical atlas-centre writes from its other corners contend
+ // on the same voxels. Retain both sides of rotated or degenerate UVs.
+ vec2 tileDelta=texUV-mc_midTexCoord;
+ bool opposite=all(greaterThan(abs(tileDelta),vec2(.0000001)))&&tileDelta.x>0.;
+ if(!opposite&&outerInside(outer)&&family!=5&&family!=18){
   vec3 base=textureLod(gtexture,mc_midTexCoord,2.).rgb*tint.rgb;
   uint flags=0u;
   float code=family==7?1.:.04,rough=baseRough(family);
@@ -50,8 +65,17 @@ void main(){
     power=family==25?.61:.705;
    }
    uint b=encodeVoxel(family,power,max(base,vec3(.05)))|flags;
-   if(!molten&&flags==0u&&at_midBlock.w>.5&&!pot(modelFamily))b=encodeVoxel(family,glowLevel(family,sat(at_midBlock.w/15.)),max(base,vec3(.05)));
+    if(!molten&&flags==0u&&sourceLevel>.5/15.&&!pot(modelFamily))b=encodeVoxel(family,glowLevel(family,sourceLevel),max(base,vec3(.05)));
    b|=uint((model>>6)&3)<<16u;
+   imageAtomicMax(lfOuter,outer,b);
+   ivec3 group=outerTile(outer>>2);
+   imageAtomicOr(lfOuter,group,octantBit(outer));
+   if(voxelPower(b)>.01){
+    ivec3 sub=outer&3;
+    uint idx=uint(sub.x+4*sub.y+16*sub.z);
+    imageAtomicMax(lfOuter,group+ivec3(0,0,4),(uint(round(voxelPower(b)*31.))<<6u)|idx);
+   }
+   if(inGrid(c)){
    imageAtomicMax(lfCells,c,b);
   int face=faceOf(N);
   float sky=sat(((gl_TextureMatrix[1]*gl_MultiTexCoord1).y-.03125)*1.066667);
@@ -64,9 +88,12 @@ void main(){
    if(all(lessThan(center,uvec2(16384))))imageAtomicMax(lfFaceUV,faceAt(c,face),0x80000000u|(uint(stepLog-2.)<<28u)|(center.x<<14u)|center.y);
   }
  }
+ }
  vec3 offset=motionOffset(family,p+cameraPosition,mid);
  if(isWater(family)&&at_midBlock.y<-1.)offset.y+=waterLift(p)*liftScale(family);
  v.xyz+=mat3(shadowModelView)*offset;
 #endif
+ vertexPos=(shadowModelViewInverse*v).xyz;
  gl_Position=gl_ProjectionMatrix*v;
+ gl_Position.xy=shadowLens(gl_Position.xy/gl_Position.w)*gl_Position.w;
 }

@@ -15,7 +15,8 @@ void main(){
    return;
   }
  if(gel(family)){shadowTint=vec4(paneTransmission(family,c.rgb,1.),1.);return;}
- if(c.a<.065)discard;
+ // Resolve cutout coverage from the sprite rather than its averaged mip.
+ if(c.a<.999&&textureLod(gtexture,texUV,0.).a<.32)discard;
  vec3 filterColor=mix(vec3(1.),linearize(c.rgb*tint.rgb),sat(.28+c.a));
  if(family==4)filterColor=vec3(.11,.235,.052);
  shadowTint=vec4(filterColor,1.);

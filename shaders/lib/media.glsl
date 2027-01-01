@@ -36,7 +36,8 @@ vec3 paneTransmission(int id,vec3 c,float len){
  if(id==29)return exp(-vec3(.93,.18,1.14)*len);
  if(id==3||id==63)return exp(-vec3(.51,.27,.086)*len*(id==63?1.5:1.));
  float chroma=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
- return mix(vec3(.982),max(.04*vec3(1.),linearize(c)),mix(.09,.94,smoothstep(.05,.5,chroma)));
+  vec3 perBlock=mix(vec3(.982),max(.04*vec3(1.),linearize(c)),mix(.09,.94,smoothstep(.05,.5,chroma)));
+  return pow(perBlock,vec3(max(0.,len)));
 }
 vec3 mediumKey(int id){
  if(id==26)return vec3(.01,1.,.42);

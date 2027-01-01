@@ -2,6 +2,24 @@
 #define LF_WATER
 #include "/lib/media.glsl"
 #include "/lib/hydro.glsl"
+uniform sampler3D lfRippleA,lfRippleB;
+float waveMemory(ivec3 i){
+ vec4 value=(frameCounter&1)==0?texelFetch(lfRippleA,i,0):texelFetch(lfRippleB,i,0);
+  return value.a==1.?value.x:0.;
+}
+vec2 rippleNormal(vec3 p){
+ vec3 coord=(p+fract(cameraPosition)+vec3(12.,8.,12.)-vec3(0,.08,0))*vec3(8.,1.,8.);
+ vec3 edge=min(coord,vec3(192.,16.,192.)-coord);
+ if(min(edge.x,edge.z)<2.||edge.y<.1)return vec2(0.);
+  coord.xz-=.5;vec2 f=fract(coord.xz);
+  ivec3 i=ivec3(floor(coord));ivec3 dx=ivec3(1,0,0),dz=ivec3(0,0,1);
+  float a=waveMemory(i),b=waveMemory(i+dx),c=waveMemory(i+dz),d=waveMemory(i+dz+dx);
+  vec2 nearSlope=mix(vec2(waveMemory(i-dx)-b,waveMemory(i-dz)-c),
+                     vec2(a-waveMemory(i+2*dx),waveMemory(i+dx-dz)-d),f.x);
+  vec2 farSlope=mix(vec2(waveMemory(i+dz-dx)-d,a-waveMemory(i+2*dz)),
+                    vec2(c-waveMemory(i+dz+2*dx),b-waveMemory(i+dx+2*dz)),f.x);
+  return 4.*mix(nearSlope,farSlope,f.y)*smoothstep(2.,14.,min(edge.x,edge.z));
+}
 // Compact ring derivatives: a drop needs just one cell and no finite-difference reads.
 vec2 rainRing(vec2 x,float t){
  vec2 g=x*1.91;vec2 block=floor(g);float seed=hash12(block);
@@ -117,6 +135,15 @@ vec3 currentNormal(vec3 n,vec3 p,vec2 tex,vec3 geom,float sky,int family,out flo
   surface=unit(mix(surface,n+tangent*(streak-.72)*.26*WAVE_HEIGHT+vec3(0.,.08*sin(q.y*4.+streak),0.),wall));
  }
  vec2 wake=wakeField(p)*(1.-wall);
+ #ifdef WAKE
+ if(wall<.5){
+  vec2 normalShift=rippleNormal(p)*WAVE_HEIGHT;
+  surface=unit(surface+vec3(normalShift.x,0.,normalShift.y));
+   float crest=smoothstep(.034,.17,length(normalShift));
+   float froth=lfNoise(w.xz*9.7+vec2(.52,-.31)*t);
+   fallNoise+=crest*(.09+.28*smoothstep(.35,.8,froth));
+ }
+ #endif
  if(abs(wake.x)>.00001||wake.y>.01){
   float dx=wakeField(p+vec3(.04,0,0)).x-wake.x;
   float dz=wakeField(p+vec3(0,0,.04)).x-wake.x;

@@ -12,9 +12,27 @@ uniform vec3 relativeEyePosition, relativeVehiclePosition, vehicleLookVector;
 uniform float thunderStrength, temperature, endFlashIntensity;
 uniform ivec2 eyeBrightnessSmooth;
 uniform vec4 lightningBoltPosition;
+bool playerDisplacesWater(){
+ #if defined(MC_VERSION) && MC_VERSION < 12111
+  // These releases do not report vehicle or foot contact. Do not infer a
+  // boat from camera movement; the entity contact field remains available.
+  return isEyeInWater==1;
+ #else
+  return feetInWater||inSwimmingAnimation||vehicleInWater;
+ #endif
+}
 const float PI = 3.14159265;
 const ivec3 GRID = ivec3(96,64,96);
 const ivec3 HALF_GRID = ivec3(48,32,48);
+const ivec3 OUTER_HALF=ivec3(128,64,128);
+vec3 outerPos(vec3 p){return p+mod(cameraPosition,4.)+vec3(OUTER_HALF);}
+bool outerInside(ivec3 c){return all(greaterThanEqual(c,ivec3(0)))&&all(lessThan(c,2*OUTER_HALF));}
+ivec3 outerTile(ivec3 g){return ivec3(g.x+64*(g.z&3),g.y+32*((g.z>>2)&3),256+(g.z>>4));}
+// Region 0..5 of the signature slab belongs to near lighting. The unused
+// planes beyond it hold eight 16-block occupancy bits per 32-block brick.
+ivec3 farBrick(ivec3 c){ivec3 b=c>>5;return ivec3(574+(b.x>>1),b.y+4*(b.x&1),6+b.z);}
+const ivec3 OUTER_TOP=ivec3(574,0,14);
+ivec3 nearBrick(ivec3 c){return ivec3(574,8,6)+(c>>4);}
 float sat(float v){return clamp(v,0.,1.);}
 vec3 sat(vec3 v){return clamp(v,0.,1.);}
 float sq(float x){return x*x;}
@@ -40,17 +58,36 @@ vec2 previousUV(vec3 w){vec4 p=gbufferPreviousProjection*gbufferPreviousModelVie
 bool inside(vec2 uv){return all(greaterThan(uv,vec2(.001)))&&all(lessThan(uv,vec2(.999)));}
 vec3 gridPoint(vec3 relative){return relative+fract(cameraPosition)+vec3(HALF_GRID);}
 bool inGrid(ivec3 p){return all(greaterThanEqual(p,ivec3(0)))&&all(lessThan(p,GRID));}
-ivec3 occupancyAt(ivec3 group){return group+ivec3(100,0,0);}
+ivec3 occupancyAt(ivec3 group){return group+ivec3(200,0,0);}
 uint octantBit(ivec3 cell){ivec3 o=(cell>>1)&ivec3(1);return 1u<<uint(o.x+2*o.y+4*o.z);}
 float gridWeight(vec3 p){vec3 b=vec3(HALF_GRID)-abs(p+fract(cameraPosition));return smoothstep(1.,9.,min(b.x,min(b.y,b.z)));}
-vec3 shadowCoord(vec3 pos){vec4 s=shadowProjection*shadowModelView*vec4(pos,1.);return s.xyz/s.w*.5+.5;}
+// Separable logarithmic projection: keep the corners of the square map,
+// but spend more texels near the camera. Z remains orthographic.
+const float SHADOW_FOCUS=20.;
+const float SHADOW_LOG=3.68950387;
+vec2 shadowLens(vec2 q){return asinh(q*SHADOW_FOCUS)/SHADOW_LOG;}
+vec2 shadowUnproject(vec2 uv){return sinh((uv*2.-1.)*SHADOW_LOG)/SHADOW_FOCUS;}
+vec3 shadowCoord(vec3 pos){
+ vec4 s=shadowProjection*shadowModelView*vec4(pos,1.);
+ return vec3(shadowLens(s.xy/s.w),s.z/s.w)*.5+.5;
+}
+float moonFraction(){return .5+.5*cos(float(moonPhase)*PI*.25);}
+float atmosphereMass(float h){return 1./sqrt(.0036+sq(max(0.,h)));}
+vec3 solarTransmittance(float h){
+ float mass=max(.0,atmosphereMass(h)-1.);
+ float altitude=exp(-max(.0,cameraPosition.y-64.)*.0028);
+ return exp(-vec3(.032,.077,.164)*mass*altitude);
+}
 vec3 skyLight(){
 #if LF_WORLD == -1
  return .16*linearize(fogColor)+vec3(.053,.017,.015);
 #elif LF_WORLD == 1
  return vec3(.15,.145,.265);
 #else
- return mix(vec3(.015,.026,.060),mix(vec3(.30,.47,.78),vec3(.41,.45,.48),rainStrength),day()) + vec3(.22,.085,.042)*dusk();
+ vec3 nightSky=vec3(.015,.026,.060)*mix(.36,1.,moonFraction());
+ vec3 diffuseSky=mix(vec3(.30,.47,.78),vec3(.41,.45,.48),rainStrength);
+ vec3 twilight=vec3(.074,.106,.197)*dusk()*(1.-.6*rainStrength);
+ return mix(nightSky,diffuseSky,day())+twilight+vec3(.35,.42,.54)*lightningBoltPosition.w;
 #endif
 }
 vec3 solarLight(){
@@ -60,7 +97,8 @@ vec3 solarLight(){
  return vec3(.38,.30,.62);
 #else
  vec3 warm=mix(vec3(4.2,1.36,.43),vec3(4.3,3.93,3.40),smoothstep(.02,.54,sunDir().y));
- return mix(vec3(.09,.15,.29)*(1.-.13*float(min(moonPhase,8-moonPhase))),warm,day())*(1.-.89*rainStrength)*smoothstep(.015,.15,abs(sunDir().y));
+ warm=mix(warm,vec3(4.45,4.08,3.82)*solarTransmittance(sunDir().y),.56);
+ return mix(vec3(.09,.15,.29)*mix(.11,1.,moonFraction()),warm,day())*(1.-.89*rainStrength)*smoothstep(.015,.15,abs(sunDir().y));
 #endif
 }
 #endif

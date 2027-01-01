@@ -1,3 +1,4 @@
+#define LF_OUTER_RANGE
 #include "/lib/common.glsl"
 #include "/lib/rays.glsl"
 #include "/lib/sky.glsl"
@@ -8,6 +9,7 @@ uniform sampler2D colortex0,colortex1,colortex2,colortex3,colortex11,colortex10;
 uniform sampler2D depthtex1;
 /* RENDERTARGETS: 4 */
 layout(location=0) out vec4 lit;
+uniform sampler2D colortex12,colortex13;
 vec4 upsampleGI(vec3 p,vec3 n){
  if(gridWeight(p)<.001)return vec4(0.);
  ivec2 size=textureSize(colortex11,0);vec2 q=uv*vec2(size)-.5;
@@ -36,6 +38,7 @@ float contact(vec3 p,vec3 L,float jitter){
  return 1.;
 }
 void main(){
+
  float z=textureLod(depthtex1,uv,0.).r;
  if(z>=.999999){
   vec3 d=worldDir(viewAt(uv,1.));vec4 cloud=vec4(0.,0.,0.,1.);
@@ -51,7 +54,14 @@ void main(){
  vec4 nr=textureLod(colortex1,uv,0.);vec3 n=unit(nr.xyz*2.-1.);
  vec4 lm=textureLod(colortex2,uv,0.),mat=textureLod(colortex3,uv,0.);
  vec3 p=worldAt(uv,z),v=unit(eyeOrigin()-p),L=lightDir();
- int code=int(round(mat.r*255.));int id=code&63;float rough=nr.a;float metal=metallic(mat.g);
+  // Offset along the receiver plane normal, not the normal-map relief.
+  // At low light angles a fixed 0.047 block offset detaches the shadow foot.
+  vec3 plane=cross(dFdx(p),dFdy(p));
+  plane=dot(plane,plane)>1e-18?normalize(plane):n;
+  if(dot(plane,n)<0.)plane=-plane;
+  if(dot(plane,n)<.48)plane=n;
+  float bias=clamp(.0008+dot(p,p)*.000002,.0008,.009);
+  int code=int(round(mat.r*255.));int id=code&63;float rough=nr.a;float metal=metallic(mat.g);
  float nl=dot(n,L);float nv=max(.05,dot(n,v));float sky=lm.g;
  float jitter=interleaved(gl_FragCoord.xy);
  vec3 vis=vec3(0.);
@@ -87,11 +97,46 @@ void main(){
 #endif
  float coverage=gridWeight(p);
  vec3 vanilla=vec3(1.,.51,.21)*pow(lm.r,3.6)*1.37*LAMP_GAIN;
- float phase=fract(jitter+float(frameCounter%64)*.618034);
  Incident lights=Incident(vec3(0.),vec3(0.));
- if(coverage>.001)lights=pointLights(p+n*.047,n,v,F0,rough,phase,LOCAL_SOURCES,true);
+  vec3 receiver=p+plane*bias;
+  ivec3 cell=ivec3(floor(gridPoint(receiver)));
+  if(isMelt(id)&&lm.a>.15){
+   // The hot liquid supplies its own light. Its moving normal must not
+   // invalidate solid receivers or recursively relight the same emitter.
+   lights.diffuse=.035*fluxAt(receiver);
+  }else if(coverage>.001&&inGrid(cell)&&texelFetch(lfLights,slotAt(lightTile(cell),0),0).r!=0u){
+  ivec2 dims=textureSize(colortex12,0);vec2 q=uv*vec2(dims)-.5;
+  float dist=length(p-eyeOrigin()),total=0.,lo=1e6,hi=0.,best=0.;
+  vec3 closest=vec3(0.);
+  for(int i=0;i<4;i++){
+   ivec2 off=ivec2(i&1,i>>1),at=clamp(ivec2(floor(q))+off,ivec2(0),dims-1);
+   vec4 g=texelFetch(colortex10,at,0);
+   float normalMatch=smoothstep(.72,.99,dot(n,g.xyz));
+   float planeMatch=1.-smoothstep(.012+.003*dist,.03+.011*dist,abs(dist-g.a));
+   vec2 weights=1.-abs(fract(q)-vec2(off));float w=weights.x*weights.y*normalMatch*planeMatch;
+   if(w<.001)continue;
+   vec4 D=texelFetch(colortex12,at,0),S=texelFetch(colortex13,at,0);
+   float level=lum(D.rgb);lo=min(lo,level);hi=max(hi,level);
+   if(w>best){best=w;closest=D.rgb;}
+   lights.diffuse+=D.rgb*w;lights.specular+=S.rgb*w;total+=w;
+  }
+  if(total>.001){
+   float edge=smoothstep(.018+.24*hi,.06+.72*hi,hi-lo);
+   lights.diffuse=mix(lights.diffuse/total,closest,.36*edge);
+   lights.specular/=total;
+  }else{
+   // Subpixel silhouettes have no valid neighbouring receiver. Sample the
+   // incident volume on their own side rather than borrowing a wall colour.
+   lights.diffuse=fluxAt(receiver+n*.18)*.25;
+  }
+ }
  vec3 flux=lights.diffuse;
- vec3 local=mix(vanilla,flux+vanilla*.018,coverage)+heldLight(p,n);
+ vec3 distant=vanilla;
+ if(coverage<.999&&outerWeight(p)>.001&&lm.r>.045){
+  vec3 lamps=outerLamps(p+n*.038,n);
+  distant=mix(vanilla,lamps+.09*vanilla,outerWeight(p));
+ }
+ vec3 local=mix(distant,flux+vanilla*.018,coverage)+heldLight(p,n);
  gloss+=coverage*lights.specular;
  float giTrust=coverage*(mat.a>.95?0.:1.);
  vec3 skyFill=hemiLight*mix(1.,.12,giTrust);

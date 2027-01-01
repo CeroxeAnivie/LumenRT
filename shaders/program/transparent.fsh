@@ -1,5 +1,7 @@
+#define LF_OUTER_RANGE
 #include "/lib/common.glsl"
 #include "/lib/water.glsl"
+#define LF_TRANSPARENT_QUERY
 #include "/lib/reflection.glsl"
 #include "/lib/optics.glsl"
 #ifdef LAB_PBR
@@ -37,8 +39,10 @@ void main(){
  vec4 tex=texture(gtexture,texUV);
  vec2 screen=gl_FragCoord.xy*pixel();vec3 w=worldPos+cameraPosition;
  vec3 V=unit(eyeOrigin()-worldPos);vec3 n=unit(worldNormal);
- vec3 geom=unit(cross(dFdx(worldPos),dFdy(worldPos)));
- float surfacePixel=max(length(dFdx(worldPos)),length(dFdy(worldPos)));
+ vec3 worldDx=dFdx(worldPos),worldDy=dFdy(worldPos);
+ vec3 area=cross(worldDx,worldDy);
+ vec3 geom=unit(area);
+ float surfacePixel=sqrt(max(dot(worldDx,worldDx),dot(worldDy,worldDy)));
  if(dot(n,n)<.5)n=geom;
  if(dot(V,n)<0.)n=-n;
  if(DEBUG_VIEW==14){result=vec4(mediumKey(family),1.);reactive=vec4(1.,0.,0.,1.);return;}
@@ -47,7 +51,7 @@ void main(){
  bool mapped=false;
  #ifdef LAB_PBR
  vec2 dx=dFdx(texUV),dy=dFdy(texUV);
- mat3 frame=cotangentFrame(n,dFdx(worldPos),dFdy(worldPos),dx,dy);
+ mat3 frame=cotangentFrame(n,worldDx,worldDy,dx,dy);
  vec4 nr=textureGrad(normals,texUV,dx,dy),sp=textureGrad(specular,texUV,dx,dy);
  mapped=any(greaterThanEqual(sp,vec4(.5/255.)));
  decodeSpec(sp,rough,code,pore,sss,glow);
@@ -67,7 +71,8 @@ void main(){
  }
  float j=.5;
  float z=textureLod(depthtex1,screen,0.).r;
- float behind=max(0.,length(viewAt(screen,z))-length(worldPos-eyeOrigin()));
+ float viewDistance=length(worldPos-eyeOrigin());
+ float behind=max(0.,length(viewAt(screen,z))-viewDistance);
  bool submerged=water&&isEyeInWater==1;
  float eta=water?(submerged?1.333:.7502):(family==28?.677:(family==29?.735:(family==3||family==63?.763:.6667)));
  vec3 tr=refract(-V,n,eta);
@@ -80,11 +85,38 @@ void main(){
   float shallow=behind*max(.08,abs(V.y));
   travel=min(travel,shallow/max(.36,abs(tr.y))+.055);
  }
- vec3 bent=projectPoint(worldPos+tr*travel);
+  float solidLength=0.;vec3 absorption=vec3(1.),exitNormal=vec3(0.);
+  if(clearSolid(family)&&dot(tr,tr)>.5){
+   // Measure the glass independently of the unrefracted background depth.
+   // Otherwise a crossing torch silhouette toggles the exit face on/off.
+   vec3 entry=worldPos-geom*.00075;
+   solidLength=solidPath(entry,tr,family,12.,absorption,exitNormal);
+   if(solidLength>behind){
+    absorption=pow(max(absorption,vec3(.000001)),vec3(behind/solidLength));
+    solidLength=behind;exitNormal=vec3(0.);
+   }
+   if(solidLength>.001)travel=solidLength;
+  }
+  vec3 targetPoint=worldPos+tr*travel;
+  if(dot(exitNormal,exitNormal)>.5){
+   vec3 outgoing=refract(tr,-exitNormal,1./eta);
+   float remaining=max(0.,behind-travel);
+   float parallelFace=smoothstep(.88,.995,abs(dot(geom,exitNormal)));
+   // Where two exit faces meet, fade the outgoing offset over the pixel
+   // footprint instead of alternating rays as the eye crosses the edge.
+   vec3 local=fract(gridPoint(targetPoint));
+   vec3 edgeDist=min(local,1.-local)+abs(exitNormal);
+   float clearance=min(edgeDist.x,min(edgeDist.y,edgeDist.z));
+   parallelFace*=smoothstep(.001,max(.012,min(.06,2.*surfacePixel)),clearance);
+   // The depth buffer cannot represent a second internal bounce. Keep
+   // the exit point for side faces instead of jumping to a reflected UV.
+   targetPoint+=outgoing*remaining*parallelFace;
+  }
+  vec3 bent=projectPoint(targetPoint);
  vec2 margin=min(bent.xy,1.-bent.xy);
  vec2 st=mix(screen,bent.xy,smoothstep(.0,.05,min(margin.x,margin.y)));
  float sampleZ=textureLod(depthtex1,st,0.).r;
- float gap=length(viewAt(st,sampleZ))-length(worldPos-eyeOrigin());
+ float gap=length(viewAt(st,sampleZ))-viewDistance;
  #if REFLECT_STEPS >= 18
   // Refine the water/bed intersection in world space. Reject a bank, a
   // foreground post and a sky hole instead of dragging them under water.
@@ -102,13 +134,24 @@ void main(){
    if(bed<0.||sampleZ>=.999999)st=screen;
   }
  #endif
- st=mix(screen,st,smoothstep(.01,.18,gap));
+ float support=smoothstep(.01,.18,gap);
+ if(water)st=mix(screen,st,support);
  vec3 scene=textureLod(colortex4,st,0.).rgb;
+ if(!water){
+  // Blend valid samples, not coordinates across unrelated foreground pixels.
+  // Filter the refracted background only. Keep the glass texture and frame sharp.
+  if(clearSolid(family)){
+   vec2 dx=pixel()*vec2(.65,0.),dy=dx.yx;
+   vec3 taps=textureLod(colortex4,st+dx,0.).rgb+textureLod(colortex4,st-dx,0.).rgb
+            +textureLod(colortex4,st+dy,0.).rgb+textureLod(colortex4,st-dy,0.).rgb;
+   scene=.5*scene+.125*taps;
+  }
+  scene=mix(textureLod(colortex4,screen,0.).rgb,scene,support*smoothstep(.0,.16,behind));
+ }
  float cosI=sat(dot(V,n));
  vec3 fresnel=schlick(materialF0(base,code),submerged?sat(-dot(tr,n)):cosI);
  if(dot(tr,tr)<.01)fresnel=vec3(1.);
  vec3 R=reflect(-V,n);
- vec3 reflected=reflectScene(worldPos+n*.05,R,rough,lm.y,j);
  if(water&&!submerged){
   // Water is not a stack of dyed glass. Keep the biome in transmission; reflections
   // retain the sky and lamp colors. Blend to the exact dielectric curve at grazing angles.
@@ -121,6 +164,8 @@ void main(){
   fresnel=mix(dielectric,clamp(fresnel,dielectric*.65,dielectric*1.65),mapped?.37:0.);
   fresnel+=.036*(1.-fresnel)*pow(1.-cosI,2.3)*(1.-sheet);
  }
+ float mirrorWeight=max(fresnel.r,max(fresnel.g,fresnel.b))*occlusion;
+ vec3 reflected=reflectScene(worldPos+n*.006,R,rough,lm.y,j,mirrorWeight);
  if(submerged){
   reflected=throughWater(reflected,6.,linearize(tint.rgb),lm.y);
   if(tr.y>.01&&textureLod(depthtex1,st,0.).r>.999999)scene=atmosphere(tr);
@@ -141,7 +186,9 @@ void main(){
  vec3 spec=vec3(0.);
  if(highlight>.0002)spec=solarLight()*sunVisibility(worldPos,n,lm.y,j)*highlight*(1.-rough)*sat(dot(n,lightDir())*5.)*cloudShadow(worldPos);
  Incident lamps=Incident(vec3(0.),vec3(0.));
- if(gridWeight(worldPos)>.01)lamps=traceLights(worldPos+n*.044,n,V,materialF0(base,code),rough,.5,min(LOCAL_SOURCES,2),true,water);
+  if(gridWeight(worldPos)>.01){
+   lamps=traceLights(worldPos+n*.003,n,V,materialF0(base,code),rough,.5,LOCAL_SOURCES,true,water);
+  }
  vec3 reflectedLamp=lamps.specular*occlusion;
  if(water&&!submerged&&sheet<.5){
   // A shallow wind lobe under small highlights connects the broken reflected lamp path.
@@ -164,7 +211,7 @@ void main(){
     vec3 solarRay=refract(-lightDir(),n,.7502);
     vec3 focused=worldPos+solarRay*(clamp((worldPos.y-floorPos.y)/max(.3,-solarRay.y),0.,9.));
     float footprint=length(cross(dFdx(focused),dFdy(focused)));
-    float original=length(cross(dFdx(worldPos),dFdy(worldPos)));
+    float original=length(area);
     float compression=clamp(original/max(original*.32,footprint+1e-8),.5,3.);
     float detail=caustic(floorPos+cameraPosition);
     float sparkle=(.27*(compression-1.)+.24*detail)*exp(-thickness*.22);
@@ -195,10 +242,18 @@ void main(){
   result=vec4(mix(waterColor,foamColor,sat((foam+aeration*(1.-.67*sheet))*FOAM_GAIN)),1.);
  }else{
   vec3 glass=mix(vec3(1.),max(vec3(.03),base),sat(tex.a*.82+.19));
-  if(gel(family)||family==3||family==63)glass*=paneTransmission(family,base,min(1.,behind));
+  if(gel(family)||family==3||family==63||family==2){
+    float thickness=solidLength>.001?solidLength:min(behind,1./max(.18,abs(dot(geom,V))));
+    if(solidLength>.001)glass=family==2?mix(glass,absorption,.75):glass*absorption;
+    else if(family!=2)glass*=paneTransmission(family,base,thickness);
+   if(family==3||family==63){
+    vec3 frost=skyLight()*lm.y*vec3(.14,.24,.33);
+    scene=mix(scene,frost,1.-exp(-thickness*(family==3?.069:.14)));
+   }
+  }
    vec3 transmitted=scene*glass+base*(tex.a*.12+sss*sat(-dot(n,lightDir()))*solarLight()*.21);
   vec3 lit=mix(transmitted*(1.-metallic(code)),reflected*occlusion,fresnel)+spec*.35+reflectedLamp+base*glow*5.2*LAMP_GAIN;
   result=vec4(lit,sat(.46+tex.a));
  }
- reactive=vec4(water?.68:1.,0.,0.,result.a);
+  reactive=vec4(water?.68:1.,!water&&clearSolid(family)?1.:0.,0.,result.a);
 }

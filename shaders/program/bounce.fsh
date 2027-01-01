@@ -1,3 +1,4 @@
+#define LF_OUTER_RANGE
 #include "/lib/common.glsl"
 #include "/lib/rays.glsl"
 #include "/lib/sky.glsl"
@@ -20,32 +21,71 @@ void main(){
  }
  vec3 p=worldAt(st,depth);float weight=gridWeight(p);
  float motion=texelFetch(colortex3,at,0).a;
- if(weight<=.001||motion>.95){indirect=vec4(0.);return;}
  vec3 n=unit(texelFetch(colortex1,at,0).xyz*2.-1.);
  guide=vec4(n,length(p-eyeOrigin()));
+ if(weight<=.001||motion>.95){indirect=vec4(0.);return;}
+ // Rotate coherent groups of diffuse paths over time only after a
+ // positive history match. New geometry and moving views trace immediately.
+ ivec2 tile=ivec2(gl_FragCoord.xy)/16;
+ if(HISTORY>.0&&frameCounter>3&&motion<.1&&((tile.x+tile.y*3+frameCounter)&7)!=0&&
+    all(lessThan(abs(cameraPosition-previousCameraPosition),vec3(.0001)))&&
+    all(lessThan(abs(previousUV(p)-st)*vec2(full),vec2(.15)))){
+  ivec2 here=ivec2(gl_FragCoord.xy);
+  vec4 last=texelFetch(colortex10,here,0),prior=texelFetch(colortex11,here,0);
+  if(dot(last.xyz,n)>.999&&abs(guide.w-last.w)<.002+.0006*guide.w&&prior.a>=0.&&prior.a<=1.&&all(lessThanEqual(abs(prior.rgb),vec3(16.)))){
+   indirect=prior;return;
+  }
+ }
  float sky=texelFetch(colortex2,at,0).g;
  vec3 sum=vec3(0.);float blocked=0.;
  vec2 r=vec2(interleaved(gl_FragCoord.xy),hash12(gl_FragCoord.yx));
  if(HISTORY>.0)r=fract(r+vec2(.75487767,.56984029)*float(frameCounter%256));
- for(int i=0;i<GI_RAYS;i++){
+  // Dynamic models lack previous bone transforms. A fixed hemisphere in
+  // world space keeps their irradiance coherent without dragging history.
+  bool model=motion>.65&&motion<.95;
+  if(model)r=vec2(.47,.129);
+  vec3 startPoint=p+n*.009;
+  for(int i=0;i<GI_RAYS;i++){
   vec2 h=vec2((float(i)+r.x)/float(GI_RAYS),fract(r.y+float(i)*.618));
   vec3 dir=hemi(n,h);
-  SurfaceHit hit=intersectScene(p+n*.052,dir,RAY_STEPS,float(RAY_STEPS),ivec3(-1));
+   SurfaceHit hit=intersectScene(startPoint,dir,RAY_STEPS,48.,ivec3(-1));
   vec3 incoming;
   if(hit.bits!=0u){
-   incoming=readRadiance(hit,false);
+    incoming=readRadiance(hit,false);
+    if(voxelId(hit.bits)==18&&hit.t<12.){
+     vec3 surface=startPoint+dir*hit.t+hit.normal*.002;
+     vec3 tint=linearize(voxelTint(hit.bits));
+     vec3 key=fluxAt(surface)*.31;
+     float nl=sat(dot(hit.normal,lightDir()));
+     #if LF_WORLD == 0
+      if(nl>.001&&sky>.04)key+=solarLight()*nl*shadowSample(shadowCoord(surface))*sky/PI;
+     #endif
+     incoming=tint*(skyLight()*.35*sky+key);
+    }
    blocked+=exp(-hit.t*.58);
   }else{
    incoming=skyRadiance(dir);
    #if LF_WORLD == 0
     incoming*=smoothstep(.045,.84,sky);
+    if(!model&&(i==0||hit.t<47.99))
+     incoming=distantBounce(startPoint,dir,hit.t,incoming,sky);
    #endif
   }
   // Direct emitter energy is not counted a second time when a diffuse path hits the lamp.
   vec3 li=incoming*hit.filterRGB;
   sum+=li/(1.+.23*lum(li));
  }
- indirect=vec4(sum,blocked)*weight/float(GI_RAYS);
+  indirect=vec4(sum,blocked)*weight/float(GI_RAYS);
+  if(model){
+   vec3 fill=skyLight()*mix(vec3(.32,.34,.36),vec3(.86,.89,.95),sat(.5+.5*n.y));
+   #if LF_WORLD == 0
+    fill*=pow(sat(sky),2.3);
+   #endif
+   fill+=fluxAt(p+n*.22)*.10;
+   indirect.rgb=mix(fill*weight,indirect.rgb,.24);
+   indirect.a*=.52;
+   return;
+  }
 // Reproject irradiance before applying albedo. Validate each tap separately: never interpolate
  // across a silhouette, the sky's negative tag, hands, an invalid target, or a dimension change.
  if(HISTORY<=0.||frameCounter<3||motion>.65||distance(cameraPosition,previousCameraPosition)>4.)return;
@@ -67,7 +107,9 @@ void main(){
  if(total>.015){
   vec4 hist=sumHist/total;
   float trust=min(.94,HISTORY*1.09)*(1.-motion)*smoothstep(0.,.55,total);
-  trust*=1.-.42*smoothstep(.003,.055,length(old-st));
+   trust*=1.-.42*smoothstep(.003,.055,length(old-st));
+   float delta=length(hist.rgb-indirect.rgb)/(.085+length(hist.rgb)+length(indirect.rgb));
+   trust*=1.-.68*smoothstep(.68,.98,delta)*smoothstep(.1,.55,length(hist.rgb));
   indirect=mix(indirect,hist,trust);
  }
 }
