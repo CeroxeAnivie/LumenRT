@@ -6,13 +6,13 @@ LumenRT 是面向 Minecraft Java 1.20.x、1.21.x 和 26.x 的 Iris 光影包。�
 
 [版本搭配](docs/compatibility.md) · [安装说明](docs/setup.md) · [画面设置](docs/tuning.md) · [常见问题](docs/troubleshooting.md)
 
-![黄昏的水面，栈桥和灯笼的倒影](docs/images/jetty.jpg)
+![暮色中的水上鸟居，夕阳与灯火映在浅滩上](docs/images/jetty.jpg)
 
-| ![普通灯笼和灵魂灯笼照亮同一间屋子](docs/images/lanterns.jpg) | ![晴天的浅水区，木栈桥边的灯笼和树影](docs/images/river.jpg) |
+| [![落日下的浅滩与远山](docs/images/river.jpg)](docs/images/river.jpg) | [![藏书楼里，吊灯和灵魂灯笼照亮木制书架](docs/images/lanterns.jpg)](docs/images/lanterns.jpg) |
 |:---:|:---:|
-| 室内灯光 | 浅水与倒影 |
+| 浅滩落日 | 藏书楼灯火 |
 
-*截图来自 Java 26.2，使用 RC5 的「性能优先」预设和 LabPBR 资源包。LumenRT 也能直接搭配原版材质使用。*
+*实拍于 Minecraft Java 26.2，使用 RC6「极致画质」、琥珀配色和 LabPBR 资源包。也可直接使用原版材质。*
 
 ## 安装
 
