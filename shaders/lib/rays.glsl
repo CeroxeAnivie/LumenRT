@@ -4,6 +4,27 @@
 #include "/lib/flux.glsl"
 #include "/lib/sun_sample.glsl"
 uniform int heldItemId, heldItemId2, heldBlockLightValue, heldBlockLightValue2;
+// A depth texel describes the receiver at its centre, not at the fragment.
+// Project the receiver to each tap before applying exponential attenuation.
+vec3 sunTransmission(vec3 p,vec3 plane,float scatter){
+ vec3 s=shadowCoord(p);
+ if(!inside(s.xy)||s.z<0.||s.z>1.)return vec3(0.);
+ vec2 size=vec2(textureSize(shadowtex1,0)),grid=s.xy*size-.5;
+ vec2 origin=shadowUnproject(s.xy),w=fract(grid);
+ vec3 normal=mat3(shadowModelView)*plane;
+ vec2 gradient=-normal.xy*sign(normal.z)/max(.001,abs(normal.z));
+ vec3 extinction=mix(vec3(5.),vec3(.95,1.38,1.61),scatter),result=vec3(0.);
+ float scale=.5*shadowProjection[2].z;
+ for(int i=0;i<4;i++){
+  vec2 side=vec2(i&1,i>>1),uv=(floor(grid)+side+.5)/size;
+  vec2 delta=(shadowUnproject(uv)-origin)/vec2(shadowProjection[0].x,shadowProjection[1].y);
+  float z=s.z+scale*dot(gradient,delta);
+  float thickness=max(0.,z-textureLod(shadowtex1,uv,0.).r-.00017)/max(.00005,abs(scale));
+  vec2 wt=mix(1.-w,w,side);
+  result+=exp(-thickness*extinction)*wt.x*wt.y;
+ }
+ return result;
+}
 vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
 #if LF_WORLD == -1
  return vec3(0.);
@@ -15,7 +36,7 @@ vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
  float edgeDistance=max(abs(s.x-.5),abs(s.y-.5));
  if(edgeDistance>=.499)return vec3(smoothstep(.78,1.,sky));
  #if RAY_STEPS <= 14
- if(dot(p,p)>(RAY_STEPS==14?400.:100.)){
+  if(dot(p,p)>(RAY_STEPS==14?400.:100.)&&abs(dot(n,lightDir()))>.35){
   s.z-=abs(shadowProjection[2].z)*(.012+.00048*length(p));
   return mix(shadowSample(s),vec3(smoothstep(.78,1.,sky)),smoothstep(.41,.499,edgeDistance));
  }
@@ -23,41 +44,88 @@ vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
  #endif
  vec2 size=vec2(textureSize(shadowtex0,0));
  vec2 grid=s.xy*size-.5,base=floor(grid);
- vec2 w=mix(fract(grid),smoothstep(vec2(.09),vec2(.91),fract(grid)),.38);
+ vec2 w=fract(grid);
  vec2 axis=vec2(shadowProjection[0].x,shadowProjection[1].y);
- vec2 plane=shadowUnproject(s.xy);
+  vec2 plane=shadowUnproject(s.xy);
  vec3 normal=mat3(shadowModelView)*n;
- vec2 gradient=-normal.xy*sign(normal.z)/max(.18,abs(normal.z));
+  vec2 gradient=-normal.xy*sign(normal.z)/max(.025,abs(normal.z));
  float scale=abs(shadowProjection[2].z)*.5;
- vec3 vis=vec3(0.);float gap=0.;
+ vec3 vis=vec3(0.);float gap=0.,low=1.,high=0.;
+ vec3 taps[4];
  // Compare at exact texel centres before interpolation. The receive plane
  // follows slopes, so contact edges need only a small depth offset.
  for(int i=0;i<4;i++){
   vec2 side=vec2(i&1,i>>1);
   vec2 uv=(base+side+.5)/size;
-  vec2 delta=(shadowUnproject(uv)-plane)/axis;
+   vec2 delta=(shadowUnproject(uv)-plane)/axis;
   float bias=.0075+.34*length(delta)+.005*(1.-abs(normal.z));
   float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-bias*scale;
   vec2 weights=mix(1.-w,w,side);
-  vis+=shadowSample(vec3(uv,z))*weights.x*weights.y;
-   #if RAY_STEPS > 20
-   float blocker=textureLod(shadowtex1,uv,0.).r;
-   gap=max(gap,max(0.,z-blocker)/max(.00001,scale));
-   #endif
+  float depth=0.;vec3 tap=vec3(1.);
+  if(inside(uv)&&z>=0.&&z<=1.)tap=transmittedSun(vec3(uv,z),depth);
+  taps[i]=tap;vis+=tap*weights.x*weights.y;
+  float value=dot(tap,vec3(.25,.5,.25));
+  low=min(low,value);high=max(high,value);gap=max(gap,depth);
  }
- // The inner edge is always dominant. Only a thin outer rim receives
- // finite-disc light, even when a distant tree shadows a close receiver.
-  #if RAY_STEPS > 20
-  float radius=mix(.18,.72,smoothstep(.03,3.8,gap));
- vec3 rim=vec3(0.);
- for(int i=0;i<4;i++){
-  vec2 offset=(vec2(i&1,i>>1)*2.-1.)*radius/size;
-  vec2 delta=(shadowUnproject(s.xy+offset)-plane)/axis;
-  float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-scale*(.013+.64*length(delta));
-  rim+=shadowSample(vec3(s.xy+offset,z));
+ // Fixed shadow-space lattice: no screen noise or frame-dependent rotation.
+ // Extend the inner four only on mixed coverage, fading out at cell boundaries.
+ float reach=RAY_STEPS<=10?10.:(RAY_STEPS<=14?20.:(RAY_STEPS<=20?36.:56.));
+ float blend=(1.-smoothstep(.25,1.,dot(p,p)/(reach*reach)))
+             *smoothstep(.025,.55,gap/max(.00001,scale))*smoothstep(.015,.22,high-low);
+ // Reconstruct the opaque silhouette from parallel cross sections.
+ // Integrate along its tangent, then restore the narrow normal transition.
+ // Gather at fixed texel boundaries; leave transmission and grazing light alone.
+ if(blend>.001&&low<.001&&high>.999&&abs(normal.z)>.35&&dot(p,p)<100.){
+  vec2 slope=.5*shadowProjection[2].z*gradient/axis;
+  vec2 origin=(base+1.)/size;
+  vec2 stepUV=shadowUnproject(origin+1./size)-shadowUnproject(origin);
+  vec2 dz=slope*stepUV;
+  float z0=s.z-dot(w,dz)-scale*(.0075+.005*(1.-abs(normal.z))+.34*length(stepUV/axis));
+  vec2 g=vec2(0.);float area=0.;
+  const int blocks=RAY_STEPS<=14?2:3;
+  for(int j=0;j<blocks*blocks;j++){
+   vec2 offset=vec2(j%blocks,j/blocks)*2.-float(blocks-1);
+   vec4 depths=textureGather(shadowtex1,origin+offset/size,0).wzxy;
+   vec4 lit=step(vec4(z0+dot(offset,dz))+vec4(0.,dz.x,dz.y,dz.x+dz.y),depths);
+   area+=dot(lit,vec4(1.));
+   g.x+=dot(lit,offset.x+vec4(-.5,.5,-.5,.5));
+   g.y+=dot(lit,offset.y+vec4(-.5,-.5,.5,.5));
+  }
+  float strength=max(abs(g.x),abs(g.y));
+  float radius=float(blocks);
+  vec2 normal2=clamp(g/max(.001,radius*(4.*radius*radius-1.)/6.),-1.,1.);
+  if(abs(g.x)>abs(g.y))normal2.x=sign(g.x);else normal2.y=sign(g.y);
+  float signedDist=dot(normal2,w-.5)+area/(2.*radius)-radius;
+  float fitted=smoothstep(-.52,.52,signedDist);
+  float trust=smoothstep(.4,.66,strength/(radius*radius*radius))*(1.-smoothstep(36.,100.,dot(p,p)));
+  vis=mix(vis,vec3(fitted),blend*trust);
+ }else if(blend>.001){
+  vec3 sum=vec3(0.);float total=0.;
+  const int count=RAY_STEPS<=14?8:12;
+  for(int i=0;i<count;i++){
+   vec2 side=vec2(i&1,(i>>1)&1);
+   if(i>=4){
+    bool horizontal=i<8;
+    if(count==8){horizontal=i<6;side=vec2(i&1);}
+    if(horizontal)side.x=count==8?(w.x<.5?-1.:2.):3.*side.x-1.;
+    else side.y=count==8?(w.y<.5?-1.:2.):3.*side.y-1.;
+   }
+   vec2 d=side-w;
+   float weight=max(0.,1.-dot(d,d)/(count==8?2.25:3.24));weight*=weight;
+   vec3 sampleVis;
+   if(i<4)sampleVis=taps[i];
+   else{
+    vec2 uv=(base+side+.5)/size,delta=(shadowUnproject(uv)-plane)/axis;
+    float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-scale*(.0075+.34*length(delta)+.005*(1.-abs(normal.z)));
+    sampleVis=shadowSample(vec3(uv,z));
+   }
+   sum+=sampleVis*weight;total+=weight;
+  }
+  // Keep the bilinear endpoints intact when the adjacent cell is uniform.
+  float coverage=clamp((dot(vis,vec3(.25,.5,.25))-low)/max(.001,high-low),0.,1.);
+  float edge=4.*coverage*(1.-coverage);
+  vis=mix(vis,sum/total,.78*blend*edge);
  }
-  vis=mix(vis,rim*.25,.18);
-  #endif
  float border=smoothstep(.41,.499,max(abs(s.x-.5),abs(s.y-.5)));
  #if LF_WORLD == 1
   sky=1.;

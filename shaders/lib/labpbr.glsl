@@ -29,12 +29,10 @@ vec2 reliefUV(vec2 st,vec2 dx,vec2 dy,vec3 viewTS,float elevation,float dist){
  vec2 ray=-viewTS.xy*(.5*radius)*fade/max(.32,viewTS.z);
  float extent=max(abs(ray.x)/radius.x,abs(ray.y)/radius.y);
  if(extent<.002)return st;
- vec2 room=radius-abs(st-lfTile.xy);
- float border=smoothstep(0.,.10,min(room.x/radius.x,room.y/radius.y));
- // Shrink the ray continuously as it approaches an atlas boundary, rather than snapping
- // all the way to the unshifted texel on the first step outside the tile.
- vec2 limits=(radius-pad-sign(ray)*(st-lfTile.xy))/max(abs(ray),vec2(1e-9));
- ray*=border*sat(min(limits.x,limits.y)*.999);
+ // Constrain each component at the actual hit, never shorten the entire
+ // ray because the other axis approaches a horizontal/vertical seam.
+ vec2 safeRadius=max(radius-pad,abs(st-lfTile.xy));
+ vec2 lower=lfTile.xy-safeRadius,upper=lfTile.xy+safeRadius;
  // Allocate the full budget only when the projected height ray spans a
  // significant number of pixels. Head-on views still refine the last hit.
  vec2 pixelFootprint=max(abs(dx)+abs(dy),1./vec2(textureSize(normals,0)));
@@ -42,21 +40,23 @@ vec2 reliefUV(vec2 st,vec2 dx,vec2 dy,vec3 viewTS,float elevation,float dist){
  int layers=min(RELIEF_STEPS,max(4,int(ceil(1.6*travel))));
  float inv=1./float(max(layers,1));float prev=1.-elevation;
  for(int i=1;i<=layers;i++){
-  float t=float(i)*inv;vec2 at=st+ray*t;
-  if(any(greaterThan(abs(at-lfTile.xy),radius-pad)))return st;
+  float t=float(i)*inv;vec2 at=clamp(st+ray*t,lower,upper);
   float diff=1.-textureGrad(normals,at,dx,dy).a-t;
   if(diff<=0.){
    // Refine only the final bracket. With shallow 128x mortar even the first layer
-   // can cross the whole feature. Two bisections precede the secant interpolation.
+   // can cross the whole feature. Keep the first confirmed hit on a height step.
    float lo=t-inv,hi=t;
    if(RELIEF_STEPS>=8){
     for(int j=0;j<2;j++){
      float mid=(lo+hi)*.5;
-     float f=1.-textureGrad(normals,st+ray*mid,dx,dy).a-mid;
+     float f=1.-textureGrad(normals,clamp(st+ray*mid,lower,upper),dx,dy).a-mid;
      if(f>0.){lo=mid;prev=f;}else{hi=mid;diff=f;}
     }
    }
-   return st+ray*mix(lo,hi,sat(prev/max(prev-diff,.00001)));
+   // Interpolation across a discontinuity can resample the empty side.
+   // On a constant plateau the sampled depth is the exact intersection.
+   float depth=hi+diff;
+   return clamp(st+ray*(abs((lo+prev)-depth)<1e-6?clamp(depth,lo,hi):hi),lower,upper);
   }
   prev=diff;
  }

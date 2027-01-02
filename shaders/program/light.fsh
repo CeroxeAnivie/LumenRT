@@ -49,14 +49,20 @@ vec4 upsampleGI(vec3 p,vec3 n){
 }
 float contact(vec3 p,vec3 L,float jitter){
 #ifdef CONTACT_SHADOWS
- if(dot(p,p)>1600.)return 1.;
+ float dist2=dot(p,p);
+ if(dist2>1600.)return 1.;
+ float contactWeight=0.;
  for(int i=0;i<5;i++){
-  vec3 a=p+L*(.045+.032*sq(float(i)+jitter));vec3 q=projectPoint(a);
+  float rangeWeight=1.-smoothstep(400.+float(i)*200.,800.+float(i)*200.,dist2);
+  if(rangeWeight<=0.)continue;
+  vec3 a=p+L*(.045+.032*sq(float(i)+mix(.5,jitter,.18)));vec3 q=projectPoint(a);
   if(!inside(q.xy))break;
   float front=viewAt(q.xy,textureLod(depthtex1,q.xy,0.).r).z;
   float diff=front-(gbufferModelView*vec4(a,1.)).z;
-  if(diff>.015&&diff<.125)return .28;
+  contactWeight=max(contactWeight,rangeWeight*smoothstep(.015,.025,diff)*(1.-smoothstep(.095,.125,diff)));
+  if(contactWeight>=.999)break;
  }
+ return 1.-.72*contactWeight;
 #endif
  return 1.;
 }
@@ -66,9 +72,10 @@ void main(){
  if(z>=.999999){
   vec3 d=worldDir(viewAt(uv,1.));vec4 cloud=vec4(0.,0.,0.,1.);
  #if LF_WORLD == 0 && CLOUD_STEPS > 0
-  vec4 tags=textureGather(colortex11,uv,3);
+  vec2 cloudUV=uv-cloudGridShift(vec2(textureSize(colortex11,0)));
+  vec4 tags=textureGather(colortex11,cloudUV,3);
   if(all(lessThan(tags,vec4(-.5)))){
-    cloud=textureLod(colortex11,uv,0.);cloud.a=sat(-cloud.a-1.);
+    cloud=textureLod(colortex11,cloudUV,0.);cloud.a=sat(-cloud.a-1.);
     // Reconstruct distant cloud edges from the four transmittances already
     // fetched. Preserve the ratio of in-scattering to covered area.
     float cover=1.-cloud.a;
@@ -100,7 +107,10 @@ void main(){
  // A tilted normal texel cannot expose a wall whose geometric plane is
  // parallel to the light. Fade before the shadow projection degenerates.
  float planeSun=dot(plane,L);
- float horizon=mat.b>.0?1.:smoothstep(.001,.098,planeSun);
+  // Two-sided scattering still needs projected area on the light plane.
+  float facing=mat.b>0.?abs(planeSun):planeSun;
+  float horizon=smoothstep(.025,.098,facing);
+  if(mat.a>.95)horizon=1.;
  #if LF_WORLD == 0
   // A missing caster outside the shadow volume is not an opening in a
   // sealed cave. Use the receiver's skylight, not the player's brightness.
@@ -118,13 +128,11 @@ void main(){
  vec3 gloss=min(vec3(9.),D*G*F)*sun*sat(nl);
  vec3 direct=sun*(sat(nl)/PI);
  #if LF_WORLD != -1
- if(mat.b>.0&&nl<.26){
+ if(mat.b>.0&&nl<.26&&horizon>0.){
   // Recover approximate thickness from the light-facing surface, with a short range so
   // a translucent leaf or a wax texture cannot light up through a mountain.
-  vec3 sc=shadowCoord(p);float thickness=0.;
-  if(inside(sc.xy))thickness=max(0.,sc.z-textureLod(shadowtex1,sc.xy,0.).r-.00017)*2./max(.0001,abs(shadowProjection[2].z));
   float wrap=sat((.26-nl)/1.26)*(.19+.69*pow(sat(dot(-v,L)),5.));
-  vec3 transmit=exp(-thickness*mix(vec3(5.),vec3(.95,1.38,1.61),mat.b));
+  vec3 transmit=sunTransmission(p,plane,mat.b)*horizon;
   direct+=solarLight()*max(vis,transmit*smoothstep(.2,.9,sky)*.65)*wrap*mat.b;
  }
  #endif

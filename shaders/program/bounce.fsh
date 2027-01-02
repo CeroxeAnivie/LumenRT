@@ -16,7 +16,8 @@ void main(){
  float depth=texelFetch(depthtex1,at,0).r;
  guide=vec4(0.);
  if(depth>=.999999){
-  vec4 cloud=cloudLayer(worldDir(viewAt(uv,1.)),uv);
+  vec2 rayUV=uv+cloudGridShift(vec2(textureSize(colortex11,0)));
+  vec4 cloud=cloudLayer(worldDir(viewAt(rayUV,1.)),rayUV);
   indirect=vec4(cloud.rgb,-1.-cloud.a);return;
  }
  vec3 p=worldAt(st,depth);float weight=gridWeight(p);

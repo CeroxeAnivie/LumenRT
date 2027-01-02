@@ -15,7 +15,14 @@ void main(){
  bool fineMesh=mat.r>.5&&trans<.1;
  bool lava=(kind==12||kind==25||(kind>=47&&kind<=61))&&trans<.1&&motion<.25;
  bool cutout=kind==4||kind==5;
- vec2 old=previousUV(p);bool sky=z>=.999999;
+ bool sky=z>=.999999;
+ vec2 old;
+ if(sky){
+  // Match the direction used by fullSky; walking and camera bob translate
+  // nearby geometry, not the sky. Retain rotation, roll and projection changes.
+  vec4 prev=gbufferPreviousProjection*gbufferPreviousModelView*vec4(p-eyeOrigin(),0.);
+  old=prev.w>0.?prev.xy/prev.w*(.5*sceneScale)+.5:vec2(-1.);
+ }else old=previousUV(p);
  vec2 px=pixel();
  vec3 a=readCurrent(uv+vec2(px.x,0)),b=readCurrent(uv-vec2(px.x,0));
  vec3 c=readCurrent(uv+vec2(0,px.y)),d=readCurrent(uv-vec2(0,px.y));
@@ -38,7 +45,7 @@ void main(){
  }
  float range=lum(hi-lo)/(.025+lum(hi));
  float boundary=smoothstep(.18,.58,range);
-  if(HISTORY>.0&&inScene(old)&&frameCounter>2&&distance(cameraPosition,previousCameraPosition)<5.&&DEBUG_VIEW==0&&(motion<1.||lava)){
+   if(HISTORY>.0&&inScene(old)&&frameCounter>2&&distance(cameraPosition,previousCameraPosition)<5.&&DEBUG_VIEW==0&&(sky||motion<1.||lava)){
   // Reject individual bilinear taps before interpolation: averaged depths
   // can look valid even when both samples belong to different objects.
   ivec2 dims=textureSize(colortex7,0);
@@ -64,9 +71,9 @@ void main(){
    vec3 width=sigma*mix(1.58,1.04,sat(speed*.075+trans*.57))+vec3(.002);
    lo=max(lo,min(cur,center-width));hi=min(hi,max(cur,center+width));
    float w=HISTORY*(1.-max(motion,trans*.89))*exp(-speed*.011)*exp(-reject*.95);
-   if(sky)w=min(w,.58);
+   if(sky)w=min(HISTORY,.52)*(1.-smoothstep(.025,.22,reject))*(1.-.55*boundary);
    else w*=1.-boundary*mix(.58,.96,max(smoothstep(.03,.6,reject),smoothstep(.05,1.5,speed)));
-    if(cutout){
+    if(cutout&&!sky){
      // Slow dolly motion still has valid reprojected leaves. Never blend
      // through a newly revealed sky/branch: depth taps and hue reject remain.
      float stable=smoothstep(15.,43.,dist)*(1.-smoothstep(.65,4.5,speed));

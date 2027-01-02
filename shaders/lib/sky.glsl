@@ -141,6 +141,12 @@ float density(vec3 w){
  float cap=min(y-base,(top-y)*.70);
  return smoothstep(-.021,.104,min(mass,cap))*smoothstep(.375,.435,body);
 }
+// Keep the coarse ray grid aligned with the horizon during view bob.
+vec2 cloudGridShift(vec2 dims){
+ vec3 up=gbufferModelView[1].xyz;
+ float horizon=up.z*gbufferProjection[1].y*.5*sceneScale/max(.15,up.y);
+ return vec2(0.,fract(horizon*dims.y+.5)-.5)/dims;
+}
 vec4 cumulus(vec3 d,vec2 uv){
  #if LF_WORLD == 0 && CLOUD_STEPS > 0
  {
@@ -150,7 +156,8 @@ vec4 cumulus(vec3 d,vec2 uv){
   float start=max(0.,min(a,b)),stop=min(min(1850.,max(a,b)),start+240.);
   if(stop>start){
    float dt=(stop-start)/float(CLOUD_STEPS);float T=1.;vec3 scatter=vec3(0.);
-   float jitter=.5+(interleaved(uv*vec2(viewWidth,viewHeight)/3.)-.5)*.54;
+   // A continuous angular phase follows a ray across the half-res grid.
+   float jitter=.5+.14*sin(dot(d,vec3(73.,113.,-89.)));
    vec3 l=lightDir();float mu=sat(dot(l,d));float forward=pow(mu,10.);
    vec3 direct=solarLight();vec3 ambient=skyLight();float twilight=dusk()*(1.-rainStrength);
     float rim=pow(mu,44.);
@@ -159,7 +166,7 @@ vec4 cumulus(vec3 d,vec2 uv){
     float facing=sat(dot(sun,d));
     vec3 sunrise=mix(vec3(1.,.32,.12),vec3(1.,.79,.55),smoothstep(-.04,.29,sun.y));
    for(int i=0;i<CLOUD_STEPS;i++){
-    float phase=.74*jitter+.26*fract(jitter+.618034*float(i));
+    float phase=jitter+.26*(fract(.5+.618034*float(i))-.5);
     vec3 w=cameraPosition+d*(start+(float(i)+phase)*dt);
     float rho=density(w);if(rho<.003)continue;
     float tr=exp(-rho*dt*.096);
