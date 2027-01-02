@@ -6,9 +6,10 @@ LumenRT 是一款适用于 Minecraft Java 版的 Iris 光影包。它保留原�
 
 [![蓝调暮色中的水上鸟居，浮灯在水面投下金色倒影](docs/images/jetty.jpg)](docs/images/jetty.jpg)
 
-| [![晴空映入河湾，水下可见石阶](docs/images/river.jpg)](docs/images/river.jpg) | [![窗边的书桌与灯光下的彩色书脊](docs/images/lanterns.jpg)](docs/images/lanterns.jpg) |
-|:---:|:---:|
-| 晴日河湾 | 窗边书房 |
+<p align="center">
+  <a href="docs/images/river.jpg"><img src="docs/images/river.jpg" width="49%" alt="阳光穿过云层，在湖面映出一道银光"></a>
+  <a href="docs/images/lanterns.jpg"><img src="docs/images/lanterns.jpg" width="49%" alt="窗边的书桌与灯光下的彩色书脊"></a>
+</p>
 
 *游戏内实拍 · 极致画质 · 冷银 · LabPBR 材质。点击图片查看大图。*
 
