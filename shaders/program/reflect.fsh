@@ -20,13 +20,14 @@ void main(){
   if(contribution>.0015+.005*min(lum(c),2.)){
    vec3 ray=vec3(0.);float total=0.;
    if(rough>=.16||contribution<.085){
-    ivec2 size=textureSize(colortex14,0);vec2 q=uv*vec2(size)-.75;
+    ivec2 size=textureSize(colortex14,0);vec2 q=uv*vec2(size)-.5;
+    ivec2 full=textureSize(colortex1,0);vec2 scale=vec2(full)/vec2(size);
     float dist=length(p-eyeOrigin());
     for(int k=0;k<4;k++){
      ivec2 off=ivec2(k&1,k>>1),at=clamp(ivec2(floor(q))+off,ivec2(0),size-1);
      vec4 f=texelFetch(colortex14,at,0);
      if(f.a<=0.||abs(dist-f.a)>.025+.007*dist)continue;
-     vec4 ref=texelFetch(colortex1,min(at*2+1,textureSize(colortex1,0)-1),0);
+     vec4 ref=texelFetch(colortex1,min(ivec2((vec2(at)+.5)*scale),full-1),0);
      vec2 weight=1.-abs(fract(q)-vec2(off));
      float w=weight.x*weight.y*sat(1.-length(ref-nr)*5.);
      ray+=f.rgb*w;total+=w;

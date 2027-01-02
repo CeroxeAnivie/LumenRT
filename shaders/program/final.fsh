@@ -20,6 +20,11 @@ const int colortex15Format = RGBA16F;
 */
 const vec4 colortex3ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
 const vec4 colortex6ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
+// These targets are unconditionally replaced by full-screen passes.
+const bool colortex4Clear = false;
+const bool colortex8Clear = false;
+const bool colortex14Clear = false;
+const bool colortex15Clear = false;
 uniform sampler2D colortex7,colortex8,colortex9,depthtex0,colortex3;
 uniform float centerDepthSmooth;
 uniform sampler2D lfPalette;
@@ -30,7 +35,8 @@ vec3 lens(vec2 st){
  if(SHARPEN>0.){
   vec3 low=(textureLod(colortex7,st+vec2(px.x,0.),0.).rgb+textureLod(colortex7,st-vec2(px.x,0.),0.).rgb+textureLod(colortex7,st+vec2(0.,px.y),0.).rgb+textureLod(colortex7,st-vec2(0.,px.y),0.).rgb)*.25;
   float delta=abs(lum(c-low))/(.024+lum(c));
-  c+=clamp(c-low,-c*.28,c*.44)*SHARPEN*(1.-smoothstep(.32,.94,delta));
+  float nearDetail=(1.-smoothstep(8.,62.,center.a))*smoothstep(.012,.105,delta);
+  c+=clamp(c-low,-c*.28,c*.44)*SHARPEN*(1.+.68*nearDetail*STYLE_MIX)*(1.-smoothstep(.32,.94,delta));
  }
  if((MOTION_BLUR>0.||LENS_BLUR>0.)&&textureLod(colortex3,st,0.).a<.92){
   vec3 p=worldAt(st,textureLod(depthtex0,st,0.).r);
@@ -52,7 +58,7 @@ vec3 lens(vec2 st){
   for(int i=0;i<8;i++){
    float a=float(i)*2.399963;glow+=textureLod(colortex8,st+vec2(cos(a),sin(a))*px*(3.+float(i)*1.28),0.).rgb;
   }
-  c+=glow*BLOOM*.10;
+  c+=glow*BLOOM*.10*mix(1.,.48+.32*smoothstep(.18,1.3,lum(c)),STYLE_MIX);
  }
  return c;
 }
@@ -78,20 +84,18 @@ vec3 daylightWhite(float kelvin){
 }
 vec3 grade(vec3 x){
  x=max(vec3(0.),x);
- float l=lum(x);vec3 shadows=vec3(.953,1.008,1.06),highs=vec3(1.042,1.006,.957);float saturation=1.048;
+ float l=lum(x);vec3 shadows=vec3(.992,1.,1.015),highs=vec3(1.008,1.,.985);float saturation=.98;
 #if COLOR_STYLE == 1
-  shadows=vec3(.949,.989,1.077);highs=vec3(1.142,1.019,.851);saturation=1.056;
+  shadows=vec3(1.075,.998,.875);highs=vec3(1.39,1.045,.61);saturation=1.03;
 #elif COLOR_STYLE == 2
- shadows=vec3(.84,.965,1.16);highs=vec3(.98,1.02,1.07);saturation=.82;
-#elif COLOR_STYLE == 3
- shadows=vec3(1.);highs=vec3(1.);saturation=1.;
+ shadows=vec3(.695,.995,1.39);highs=vec3(.76,1.026,1.31);saturation=.89;
 #endif
  float lightWeight=smoothstep(.018,.86,l);
-  vec3 palette=mix(shadows,highs,lightWeight);
+  vec3 palette=mix(shadows,highs,smoothstep(.008,.42,l));
   #if COLOR_STYLE == 1
    // Warm diffuse midtones without turning white skies or blue lights yellow.
    float cool=smoothstep(.02,.52,(x.b-x.r)/(.035+l));
-   palette=mix(palette,vec3(1.),max(.75*cool,.84*smoothstep(1.35,6.,l)));
+   palette=mix(palette,vec3(1.),max(.50*cool,.84*smoothstep(1.35,6.,l)));
    saturation=mix(saturation,1.,smoothstep(.86,3.,l));
   #endif
  x*=mix(vec3(1.),palette,STYLE_MIX);
@@ -117,18 +121,13 @@ vec3 grade(vec3 x){
  x=mix(x,x/(1.+.085*max(vec3(0.),x-.9)),SHOULDER);
  x=mix(x,vec3(lum(x)),.044*smoothstep(1.65,7.,peak));
  vec3 film=(x*(2.25*x+.15))/(x*(2.17*x+.70)+.18);
- #if COLOR_STYLE == 0
   // Blend in a luminance-preserving shoulder. Per-channel compression alone
   // turns fire, soul lanterns and the sunset into the same near-white light.
   float key=lum(x);
   float curve=(key*(2.25*key+.15))/(key*(2.17*key+.70)+.18);
   vec3 chroma=x*(curve/max(.00001,key));
-   film=mix(film,chroma,STYLE_MIX*.24*smoothstep(.045,.57,peak)*(1.-.68*smoothstep(1.4,4.,peak)));
-  // Lift detail just above black without turning unlit caves grey. Preserve
-  // local contrast through midtones and ease saturation near the shoulder.
-   film*=1.+STYLE_MIX*.105*(1.-smoothstep(.012,.095,key))-STYLE_MIX*.046*smoothstep(.048,.22,key)*(1.-smoothstep(.22,.8,key));
+   film=mix(film,chroma,STYLE_MIX*.38*smoothstep(.045,.57,peak)*(1.-.72*smoothstep(1.4,4.,peak)));
   saturation=mix(saturation,1.,smoothstep(.78,2.45,peak));
- #endif
   // Preserve a small amount of headroom for the brightest clouds and lamp
   // cores. The knee joins the film curve with matching value and slope.
   float top=max(film.r,max(film.g,film.b));
@@ -144,6 +143,23 @@ vec3 grade(vec3 x){
   limit=min(limit,gray/max(.00001,gray-min(film.r,min(film.g,film.b))));
   film=mix(vec3(gray),film,clamp(limit,0.,saturation*COLOR_SATURATION));
   vec3 encoded=pow(sat(film),vec3(1./DISPLAY_GAMMA));
+ // Luminance-only print curve: open toe, firm mids, smooth white endpoint.
+ // Scale toward black or white to avoid clipping individual colour channels.
+ // Split the print around a neutral middle stock. Retain coloured lamps,
+ // saturated foliage and white cores rather than tinting the entire frame.
+ #if COLOR_STYLE != 0
+  float mid=lum(encoded);
+  float ink=4.*mid*(1.-mid)*STYLE_MIX*(1.-.7*sat(chromaRange));
+  #if COLOR_STYLE == 1
+   encoded+=ink*vec3(.043,.006,-.045)*encoded*(1.-encoded)*3.5;
+  #else
+   encoded+=ink*vec3(-.055,.008,.066)*encoded*(1.-encoded)*3.5;
+  #endif
+ #endif
+ float y=sat(lum(encoded));
+ float toe=.026*(1.-smoothstep(.035,.25,y));
+ float shift=STYLE_MIX*(toe+y*(1.-y)*(1.68*(y-.645)) * smoothstep(.045,.34,y));
+ encoded+=shift<0.?encoded*(shift/max(.001,y)):(1.-encoded)*(shift/max(.001,1.-y));
  float t=lum(encoded),u=1.-t;
  float offset=4.*t*u*(LOW_CURVE*u*u+1.5*MID_CURVE*t*u+HIGH_CURVE*t*t);
  encoded+=offset;
@@ -153,7 +169,7 @@ vec3 grade(vec3 x){
 }
 void main(){
  #if DEBUG_VIEW == 0
- vec3 c=lens(uv);float exposure=texelFetch(colortex9,ivec2(0),0).r;
+ vec3 c=lens(sceneUV(uv));float exposure=texelFetch(colortex9,ivec2(0),0).r;
  #if LF_WORLD == -1
   exposure*=NETHER_LEVEL;
  #elif LF_WORLD == 1
@@ -163,7 +179,7 @@ void main(){
  #endif
  c=grade(c*exposure*EXPOSURE);
  #else
- vec3 c=pow(sat(textureLod(colortex7,uv,0.).rgb),vec3(.45454545));
+ vec3 c=pow(sat(textureLod(colortex7,sceneUV(uv),0.).rgb),vec3(.45454545));
  #endif
  c+=(hash12(gl_FragCoord.xy)-.5)/255.;
   c=sat(c);

@@ -45,8 +45,22 @@ void main(){
   bool model=motion>.65&&motion<.95;
   if(model)r=vec2(.47,.129);
   vec3 startPoint=p+n*.009;
-  for(int i=0;i<GI_RAYS;i++){
-  vec2 h=vec2((float(i)+r.x)/float(GI_RAYS),fract(r.y+float(i)*.618));
+   // Reuse the previous hemisphere only on a corroborated receiver. Rotate
+   // sample strata across frames; disocclusions retain the full ray budget.
+   int rays=GI_RAYS;
+   #if GI_RAYS > 1
+   if(HISTORY>0.&&frameCounter>3&&motion<=.32&&distance(cameraPosition,previousCameraPosition)<1.){
+    vec2 historyUV=previousUV(p);
+    if(inside(historyUV)){
+     ivec2 dims=textureSize(colortex10,0);
+     vec4 prevGuide=texelFetch(colortex10,min(ivec2(historyUV*vec2(dims)),dims-1),0);
+     float oldDistance=length(p+(cameraPosition-previousCameraPosition)-eyeOrigin());
+     if(dot(prevGuide.xyz,n)>.94&&abs(prevGuide.w-oldDistance)<.05+.009*oldDistance)rays=1;
+    }
+   }
+   #endif
+   for(int i=0;i<rays;i++){
+   vec2 h=vec2((float(i)+r.x)/float(rays),fract(r.y+float(i)*.618));
   vec3 dir=hemi(n,h);
    SurfaceHit hit=intersectScene(startPoint,dir,RAY_STEPS,48.,ivec3(-1));
   vec3 incoming;
@@ -75,7 +89,7 @@ void main(){
   vec3 li=incoming*hit.filterRGB;
   sum+=li/(1.+.23*lum(li));
  }
-  indirect=vec4(sum,blocked)*weight/float(GI_RAYS);
+  indirect=vec4(sum,blocked)*weight/float(rays);
   if(model){
    vec3 fill=skyLight()*mix(vec3(.32,.34,.36),vec3(.86,.89,.95),sat(.5+.5*n.y));
    #if LF_WORLD == 0

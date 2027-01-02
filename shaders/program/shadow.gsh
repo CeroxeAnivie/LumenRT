@@ -25,7 +25,13 @@ void capture(){
 #ifdef LF_TERRAIN
  if((passing(id)&&id!=4)||isMelt(id)||id==10||id==11||id==15||id==19||id==20)return;
   ivec3 owner=parentCell[0]-HALF_GRID+DETAIL_HALF;
-  if(distant&&(id==4||id==5))return;
+  if(id==4||id==5){
+   // Outside the near material band the existing leaf volume supplies
+   // transmission. Do not link a wind-displaced mesh for every ray there.
+   const float radius=RAY_STEPS>=40?22.:(RAY_STEPS>=28?15.:(RAY_STEPS>=20?10.:7.));
+   vec3 centreOfPatch=(mn+mx)*.5;
+   if(distant||dot(centreOfPatch,centreOfPatch)>radius*radius)return;
+  }
   vec3 centre=vec3(owner-DETAIL_HALF)+.5-fract(cameraPosition);
  vec3 size=mx-mn;
   // Reject only full exterior faces, never a full-width internal panel
@@ -40,8 +46,36 @@ void capture(){
   high=max(owner,ivec3(floor(mx+fract(cameraPosition)-.0002))+DETAIL_HALF);
   if(any(greaterThan(high-low,ivec3(5))))return;
   replace=1u;
-#else
+ #else
   if(any(greaterThan(mx-mn,vec3(4.))))return;
+  // The reserved x=96 plane is cleared with the shadow grid every frame.
+  // Sum triangle centres so rotating items do not create a light per face.
+  int lamp=shapeFlags[0];
+  if(lamp>=10&&lamp<=17){
+   vec3 pos=(a+b+c)/3.;
+   ivec3 tile=ivec3(floor((pos+cameraPosition)*.5));
+   uvec3 tag=uvec3(tile)&63u;
+   uint identity=(tag.x<<6u)|(tag.y<<12u)|(tag.z<<18u)|uint(lamp);
+   int key=(tile.x*13+tile.z*7+tile.y*3+lamp*11)&31;
+   for(int probe=0;probe<6;probe++,key=(key+1)&31){
+   ivec3 slot=ivec3(96,32+key,0);
+   uint owner=imageAtomicCompSwap(lfHeads,slot+ivec3(0,0,4),0u,identity);
+   if(owner!=0u&&owner!=identity)continue;
+   uvec3 fixedPos=uvec3(round((pos+64.)*256.));
+   imageAtomicAdd(lfHeads,slot,fixedPos.x);
+   imageAtomicAdd(lfHeads,slot+ivec3(0,0,1),fixedPos.y);
+   imageAtomicAdd(lfHeads,slot+ivec3(0,0,2),fixedPos.z);
+   imageAtomicAdd(lfHeads,slot+ivec3(0,0,3),1u);
+   if(owner==0u){
+    vec3 center=gridPoint(vec3(tile)*2.+1.-cameraPosition);
+    ivec3 lo=max(ivec3(0),ivec3(floor((center-11.)/8.)));
+    ivec3 hi=min(ivec3(11,7,11),ivec3(floor((center+11.)/8.)));
+    for(int z=lo.z;z<=hi.z;z++)for(int y=lo.y;y<=hi.y;y++)for(int x=lo.x;x<=hi.x;x++)
+     imageAtomicOr(lfHeads,dropMaskCell(ivec3(x,y,z)),1u<<uint(key));
+   }
+   break;
+   }
+  }
  low=ivec3(floor(mn+fract(cameraPosition)-.001))+DETAIL_HALF;
  high=ivec3(floor(mx+fract(cameraPosition)+.001))+DETAIL_HALF;
 #endif

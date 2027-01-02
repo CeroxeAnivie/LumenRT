@@ -22,11 +22,33 @@ vec3 reflectedSky(vec3 p,vec3 R,float sky){
  return environment;
 }
 uniform usampler3D lfUvGrid;
+// The composite pass adds the eye-to-surface segment. Reconstruct only the
+// missing part of the optical path, including the nonlinear near-field fade.
+vec3 mirrorAir(vec3 color,vec3 p,vec3 ray,float range,float sky,bool lake){
+ #if LF_WORLD == 0
+ if(lake&&range>1.&&sky>.12){
+  float nearD=length(p-eyeOrigin()),total=nearD+range;
+  float clear=(1.-rainStrength)*STYLE_MIX;
+  float a=nearD*mix(1.,.115+.57*smoothstep(9.,125.,nearD),clear);
+  float b=total*mix(1.,.115+.57*smoothstep(9.,125.,total),clear);
+  float height=cameraPosition.y+p.y+.36*ray.y*range;
+  float valley=sq(sat(1.-abs(height-64.)/27.));
+  float air=(.00125+.0029*dusk()+.0058*rainStrength)*(.31+.69*exp(-.021*max(-18.,height-63.)));
+  air+=valley*sky*(.0011+.006*dusk()+.0038*rainStrength)*.88;
+  float veil=1.-exp(-max(0.,b-a)*air*1.17);
+  veil=max(veil,smoothstep(.65*far,.965*far,length(p.xz+ray.xz*range)));
+  vec3 horizon=atmosphere(unit(vec3(ray.x,max(.066,ray.y),ray.z)))*mix(vec3(.70,.83,.98),vec3(1.),rainStrength);
+  color=mix(color,horizon,veil*sky);
+ }
+ #endif
+ return color;
+}
 #if REFLECT_STEPS > 10
-vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment,float sky,float weight){
+vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment,float sky,float weight,bool lake){
  SurfaceHit hit=intersectScene(p,R,budget,48.,ivec3(-1));
  if(hit.bits==0u){
-    return distantBounce(p,R,hit.t,environment,sky)*hit.filterRGB;
+    float range;vec3 outside=distantBounce(p,R,hit.t,environment,sky,range);
+    return mirrorAir(outside,p,R,range,sky,lake)*hit.filterRGB;
  }
  if(voxelId(hit.bits)==18){
    vec3 pos=p+R*hit.t+hit.normal*.002;
@@ -39,7 +61,7 @@ vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment,float
    #else
    incoming+=fluxAt(pos)*.28;
    #endif
-  return hit.filterRGB*linearize(voxelTint(hit.bits))*incoming;
+  return hit.filterRGB*mirrorAir(linearize(voxelTint(hit.bits))*incoming,p,R,hit.t,sky,lake);
  }
  vec3 q=p+R*hit.t;int face=faceOf(hit.normal);ivec3 at=faceAt(hit.cell,face);
  uint facet=texelFetch(lfFacets,at,0).r;
@@ -98,14 +120,14 @@ vec3 worldReflection(vec3 p,vec3 R,float rough,int budget,vec3 environment,float
    float aerial=1.-exp2(-hit.t*(.002+.003*dusk()+.007*rainStrength));
    outgoing=mix(outgoing,environment,aerial*float((facet>>27u)&15u)/15.);
   #endif
-  return outgoing*hit.filterRGB;
+  return mirrorAir(outgoing,p,R,hit.t,sky,lake)*hit.filterRGB;
 }
 #endif
 // Project origin and direction once. Only fetch a reconstructed depth on a possible crossing.
 vec3 rayUV(vec4 start,vec4 slope,float t){
- vec4 c=start+t*slope;return c.xyz/max(c.w,.00001)*.5+.5;
+ vec4 c=start+t*slope;c.xy*=sceneScale;return c.xyz/max(c.w,.00001)*.5+.5;
 }
-vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight){
+vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight,bool lake){
  vec3 screen=vec3(0.);float confidence=0.;
 #if REFLECT_STEPS > 0
  float distanceEye=length(p-eyeOrigin());
@@ -114,7 +136,7 @@ vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight)
  float stepSize=.12+distanceEye*.013;float t=stepSize*(.76+.24*jitter);float prev=0.;
  for(int i=0;i<REFLECT_STEPS;i++){
   vec3 q=rayUV(start,slope,t);
-  if(!inside(q.xy)||q.z<0.||q.z>1.)break;
+  if(!inScene(q.xy)||q.z<0.||q.z>1.)break;
   float z=textureLod(depthtex1,q.xy,0.).r;
   if(z<q.z){
    float diff=viewAt(q.xy,z).z-(startV.z+t*dirV.z);
@@ -125,13 +147,14 @@ vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight)
      float mid=(lo+hi)*.5;vec3 m=rayUV(start,slope,mid);
      if(textureLod(depthtex1,m.xy,0.).r<m.z)hi=mid;else lo=mid;
     }
-    vec2 at=rayUV(start,slope,hi).xy;vec2 border=min(at,1.-at);
+    vec2 at=rayUV(start,slope,hi).xy;vec2 border=.5*sceneScale-abs(at-.5);
     // Reject false crossings before using the screen-space sample at a foreground edge.
     float hitZ=viewAt(at,textureLod(depthtex1,at,0.).r).z;
     float gap=abs(hitZ-(startV.z+hi*dirV.z));
     float allowance=.045+.004*abs(hitZ)+stepSize*.084;
     if(gap>allowance*2.)break;
     float spread=min(5.,sq(rough)*viewHeight*.054*hi/max(-hitZ,.2));
+    if(lake)spread=max(spread,min(2.6,viewHeight*.00165)*smoothstep(18.,82.,hi));
     // Fade the full rough footprint before any tap crosses the screen edge.
     vec2 margin=border-spread*pixel();
     confidence=smoothstep(.006,.081,min(margin.x,margin.y))*smoothstep(.025,.21,hi)*(1.-smoothstep(allowance,allowance*2.,gap));
@@ -151,8 +174,9 @@ vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight)
        float w=1.-smoothstep(.06,.16+spread*abs(hitZ)*.009,delta);
        if(w>.005){total+=textureLod(colortex4,st,0.).rgb*w;weight+=w;}
       }
-      screen=mix(screen,total/weight,.86*smoothstep(.55,1.95,spread));
+       screen=mix(screen,total/weight,.86*smoothstep(.55,1.95,spread));
     }
+    screen=mirrorAir(screen,p,R,hi,sky,lake);
     break;
    }
   }
@@ -164,25 +188,41 @@ vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight)
 #if REFLECT_STEPS > 10
  float trust=gridWeight(p);
   vec3 skyOnly=environment;
-  if(trust<.999&&outerWeight(p)>.01)
-   environment=mix(environment,distantBounce(p,R,0.,skyOnly,sky),outerWeight(p));
-  if(trust>.01&&(REFLECT_STEPS>=28||weight*(1.-confidence)>.038)){
+  #if REFLECT_STEPS == 14
+   // Spend off-screen work on close reflectors. Distant water retains
+   // the screen trace, sky and atmospheric reflection.
+   weight*=1.-smoothstep(16.,24.,distanceEye);
+   if(distanceEye>24.)return mix(environment,screen,confidence);
+  #endif
+   const float residualFloor=REFLECT_STEPS>=40?.006:(REFLECT_STEPS>=28?.027:.055);
+   // The screen trace already covers visible geometry. For a far lake,
+   // shift the offscreen continuation to the outer field once its ray
+   // footprint is larger than fine geometry, avoiding two traversals.
+   if(lake)trust*=1.-smoothstep(REFLECT_STEPS>=40?28.:17.,REFLECT_STEPS>=40?45.:30.,distanceEye);
+   if(trust<.999&&outerWeight(p)>.01&&weight*(1.-confidence)>residualFloor){
+   float range;vec3 outside=distantBounce(p,R,0.,skyOnly,sky,range);
+   environment=mix(environment,mirrorAir(outside,p,R,range,sky,lake),outerWeight(p));
+  }
+   if(trust>.01&&weight*(1.-confidence)>residualFloor){
   int budget=int(mix(float(RAY_STEPS)*1.45,min(15.,float(RAY_STEPS)),smoothstep(.32,.58,rough)));
    float wing=0.;vec3 cone=vec3(0.);
    #if REFLECT_STEPS >= 28
     wing=.48*smoothstep(.22,.4,rough)*(1.-smoothstep(.55,.72,rough))*(1.-smoothstep(.7,.95,confidence));
-    if(wing*weight*(1.-confidence)<.001)wing=0.;
+    if(wing*weight*(1.-confidence)<.008)wing=0.;
     if(wing>0.)cone=unit(cross(R,abs(R.y)<.95?vec3(0,1,0):vec3(1,0,0)))*(.24*sq(rough));
    #endif
    vec3 hit=vec3(0.);
    for(int tap=0;tap<(wing>0.?3:1);tap++){
     vec3 ray=tap==0?R:unit(R+(tap==1?cone:-cone));
     float w=tap==0?1.-wing:.5*wing;
-    hit+=worldReflection(p,ray,rough,budget,skyOnly,sky,weight*w*(1.-confidence))*w;
+    hit+=worldReflection(p,ray,rough,budget,skyOnly,sky,weight*w*(1.-confidence),lake)*w;
    }
   environment=mix(environment,hit,trust);
  }
 #endif
  return mix(environment,screen,confidence);
+}
+vec3 reflectScene(vec3 p,vec3 R,float rough,float sky,float jitter,float weight){
+ return reflectScene(p,R,rough,sky,jitter,weight,false);
 }
 #endif

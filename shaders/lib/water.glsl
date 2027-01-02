@@ -33,17 +33,25 @@ vec2 waveSlope(vec2 x,float t,float fine){
  vec2 k=vec2(.63,.31),l=vec2(-.27,1.26);
  float swell=dot(k,x)-t*.93,crossSea=dot(l,x)-t*1.34;
  vec2 slope=.016*(k*cos(swell)+.48*l*cos(crossSea))*(.80+rainStrength*.45+thunderStrength*.45);
- float wind=.65+.27*sin(dot(x,vec2(.28,-.19))-.42*t)+.08*sin(swell);
- float warp=.51*sin(crossSea*.75)+.39*sin(swell*.56);
+ vec2 sea=mat2(.842,.539,-.539,.842)*x;
+ float patchWind=lfNoise(sea*.39-vec2(.23,.074)*t);
+ float wind=.42+.57*patchWind+.12*sin(swell+.77*crossSea);
+ float warp=.51*sin(crossSea*.75)+.39*sin(swell*.56)+2.3*(patchWind-.5);
  slope+=vec2(.014,.005)*cos(dot(x,vec2(1.53,.58))-t*1.46+warp);
  slope+=wind*vec2(-.006,.015)*cos(dot(x,vec2(-1.1,2.73))-t*1.94-.72*warp);
  if(fine>.001){
-  float drift=warp*1.95+.43*sin(dot(x,vec2(1.13,1.47))-.97*t);
-  vec2 ripples=vec2(.013,.005)*cos(dot(x,vec2(5.48,2.15))-t*2.94+drift)
-              +vec2(.003,-.008)*cos(dot(x,vec2(3.81,-9.63))-t*3.92+drift)
-              +vec2(.005,.003)*cos(dot(x,vec2(14.6,8.35))-t*4.91-drift);
+  // Advected patches bend and break crests. A second, oblique field
+  // prevents the entire capillary spectrum from sharing the same phase.
+  vec2 travel=sea-vec2(.38,.31)*t;
+  float curl=lfNoise(travel*vec2(1.89,1.11)+warp)-.5;
+  float shear=lfNoise(mat2(2.31,-1.85,1.85,2.31)*travel+13.8)-.5;
+  float drift=warp*1.65+curl*2.8+.41*sin(dot(x,vec2(1.13,1.47))-.97*t);
+  vec2 axis=unit(vec3(1.,.35+curl+.48*shear,0.)).xy;
+  vec2 ripples=.014*axis*cos(dot(x,vec2(5.48,2.15))-t*2.94+drift)
+              +vec2(.004,-.006)*cos(dot(x,vec2(3.81,-9.63))-t*3.92+2.9*shear-warp)
+              +.008*axis*cos(dot(x,vec2(14.6,8.35))-t*4.91-drift+3.1*shear);
   // Narrow wind streaks leave quiet gaps between the small ripples.
-  float windBand=.5+.5*sin(dot(x,vec2(.71,-1.14))+drift*.63-t*.6);
+  float windBand=smoothstep(-.38,.42,curl+.52*shear);
   // Capillary crests align with the wind. Locally stretch their spacing
   // across the larger swell; still patches keep the reflected silhouette.
   float cap=dot(x,vec2(19.1,7.4))+drift*2.7-6.8*t;
@@ -52,7 +60,9 @@ vec2 waveSlope(vec2 x,float t,float fine){
    float chop=dot(x,vec2(-6.89,15.23))+1.38*drift-5.36*t;
    ripples+=vec2(-.0038,.0084)*cos(chop)*(.38+.62*wind);
   #endif
-  slope+=(.97+.94*windBand+.44*rainStrength)*wind*fine*ripples;
+  float gust=sin(dot(x,vec2(2.31,-1.58))+warp*2.1-t*1.12);
+  ripples+=vec2(.010,-.006)*cos(dot(x,vec2(23.1,-12.4))+2.7*gust+drift-t*7.3)*windBand;
+  slope+=(1.22+1.06*windBand+.44*rainStrength)*wind*fine*ripples;
  }
  return slope;
 }
@@ -102,7 +112,7 @@ vec3 currentNormal(vec3 n,vec3 p,vec2 tex,vec3 geom,float sky,int family,out flo
  float footprint=max(length(qx),length(qy));
  vec3 carrier=unit(mix(geom,vec3(0.,sign(geom.y),0.),(1.-wall)*(1.-flow)*.9));
  vec3 micro=n-carrier*dot(n,carrier);
- float textureGain=mix(.065,.42,max(flow,wall))*(1.-smoothstep(.025,.135,footprint));
+ float textureGain=mix(.065,.11,flow)*(1.-.91*wall)*(1.-smoothstep(.025,.135,footprint));
  n=unit(carrier+micro*textureGain*WAVE_HEIGHT);
  float fallNoise=0.;vec3 surface=waterNormal(n,w,false);
  if(bubbles(family)){
@@ -129,10 +139,12 @@ vec3 currentNormal(vec3 n,vec3 p,vec2 tex,vec3 geom,float sky,int family,out flo
   // the streaks would swim and break up with distance from world origin.
   float u=abs(geom.x)>abs(geom.z)?w.z:w.x;
   vec3 tangent=unit(cross(vec3(0,1,0),geom));
-  vec2 q=vec2(u*6.,w.y*1.12+t*4.4);
-  float streak=lfNoise(q)+.46*lfNoise(q*vec2(2.7,1.4));
-  fallNoise=smoothstep(.66,1.32,streak)*wall;
-  surface=unit(mix(surface,n+tangent*(streak-.72)*.26*WAVE_HEIGHT+vec3(0.,.08*sin(q.y*4.+streak),0.),wall));
+  vec2 q=vec2(u*2.1,w.y*1.45+t*3.6);
+  float bend=lfNoise(q*.62+vec2(.11*t,0.))-.5;
+  float fold=lfNoise(q+vec2(bend*.78,bend))-.5;
+  float spray=lfNoise(q*vec2(3.6,2.4)+vec2(fold,bend)*1.6);
+  fallNoise=wall*(.018+.065*smoothstep(.47,.93,spray+.32*fold));
+  surface=unit(mix(surface,geom+WAVE_HEIGHT*(tangent*(.13*fold+.035*(spray-.5))+vec3(0.,.105*bend+.05*fold,0.)),wall));
  }
  vec2 wake=wakeField(p)*(1.-wall);
  #ifdef WAKE
@@ -149,7 +161,7 @@ vec3 currentNormal(vec3 n,vec3 p,vec2 tex,vec3 geom,float sky,int family,out flo
   float dz=wakeField(p+vec3(0,0,.04)).x-wake.x;
   surface=unit(surface-vec3(dx,0.,dz)*13.);
  }
- aeration=sat(wake.y+fallNoise*.87+flow*.29*lfNoise(w.xz*6.-downstream*t*3.));
+ aeration=sat(wake.y+fallNoise*.87+flow*.045*lfNoise(w.xz*6.-downstream*t*3.));
   float visibility=(1.-smoothstep(58.,158.,length(p)))*(1.-.68*smoothstep(.056,.42,footprint))*mix(.37,1.,smoothstep(.54,.97,sky));
  return unit(mix(n,surface,visibility));
 }
@@ -157,7 +169,8 @@ float caustic(vec3 w){
  // Cross two refractive folds. Vary phase rather than translating a fixed stripe texture.
  float t=frameTimeCounter;vec2 p=w.xz+w.y*vec2(.35,.23);
  vec2 warp=sin(p.yx*2.17+vec2(.73,-.62)*t)+.37*sin(p*4.32-t*.84);
- vec2 q=p*vec2(4.25,3.72)+warp+vec2(.62,-.73)*t;
+ vec2 q=mat2(3.62,1.95,-1.81,3.06)*p+warp+vec2(.62,-.73)*t;
+ q+=.53*sin(q.yx*1.28+vec2(-.85,.51)*t+warp);
  float a=sin(q.x)+sin(q.y)+.56*sin(q.x-q.y+t*.55);
  float b=sin(1.57*q.x+.81*q.y)+sin(q.y*1.72-t*.51);
  float band=exp2(-30.*a*a);float edge=exp2(-49.*b*b);

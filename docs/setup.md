@@ -3,9 +3,11 @@
 ## 安装
 
 1. 按[版本表](compatibility.md)安装 Fabric、Fabric API、Iris 和 Sodium。26.3 至 26.4.1 可选 Vulkan 或 OpenGL；更早版本使用 OpenGL。切换后重启。
-2. 不要解压 `LumenRT-1.0.0-rc6.zip`。升级时可先在 Iris 中导出原有设置，选中 RC6 后再导入。
+2. 从[发布页](https://github.com/CeroxeAnivie/LumenRT/releases)下载最新版本下的 `LumenRT-*.zip`，不要下载 GitHub 自动生成的 Source code，也不要解压。升级前可先在 Iris 中导出原有设置。
 3. 在「视频设置 → 光影包」中点击「打开光影包文件夹」，将压缩包放入当前实例的文件夹。
-4. 在列表里选中 LumenRT，点「应用」。首次启用时默认使用「性能优先」。
+4. 在列表里选中 LumenRT，点「应用」。首次启用默认使用「性能优先」和「冷银」。如果导入了旧设置，请重新选择一次预设，避免沿用旧版的阴影和追踪参数。
+
+需要完整的乘船尾流和方块发光信息时，OpenGL 请从 1.21.11 + Iris 1.10.7 起按表选配。26.2 + Iris 1.11.4 需要 OpenGL 4.4 或支持 `GL_ARB_clear_texture` 的 4.3 驱动。Vulkan 请从 26.3 + Iris 1.12.3 起选配，要求 Vulkan 1.2。详见[硬件与后端](compatibility.md#硬件与后端)。
 
 ## 常用设置的位置
 

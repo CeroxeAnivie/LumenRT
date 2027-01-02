@@ -13,9 +13,8 @@ uniform sampler2D depthtex0,colortex0,colortex3,colortex6;
 /* RENDERTARGETS: 0 */
 layout(location=0) out vec4 scene;
 float fogPhase(){
- // Scramble the stratum within blocks of pixels, then decorrelate frames when accumulation is on.
- float seed=hash12(gl_FragCoord.xy);
- return HISTORY>0.?fract(seed+float(frameCounter%64)*.618034):seed;
+ // Silhouette fallback must not introduce a new random phase every frame.
+ return .5+.76*(interleaved(gl_FragCoord.xy)-.5);
 }
 vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
  if(isEyeInWater==1){
@@ -58,7 +57,7 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
  float twilight=dusk();
   float densityAir=(.00125+.0029*twilight+.0058*rainStrength)*heightFalloff;
   float evaporating=max(0.,wetness-rainStrength);
-  float weatherFront=fbm((cameraPosition.xz+d.xz*min(95.,dist*.54)-frameTimeCounter*vec2(1.25,.53))*.009);
+  float weatherFront=rainStrength>0.?fbm((cameraPosition.xz+d.xz*min(95.,dist*.54)-frameTimeCounter*vec2(1.25,.53))*.009):0.;
   float shower=rainStrength*smoothstep(.29,.74,weatherFront);
   densityAir+=sky*(shower*(.003+.006*thunderStrength)*heightFalloff+.004*evaporating*exp(-.078*abs(elevation)));
  // A shallow layer close to sea level; no blanket fog in caves or above
@@ -71,7 +70,10 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
   densityAir+=mist*(.36+.84*lfNoise((center-wind)*.022));
  }
  vec3 hazeDir=unit(vec3(d.x,max(d.y,.066),d.z));
- horizon=atmosphere(hazeDir)*mix(.067,1.,sky);
+  horizon=atmosphere(hazeDir)*mix(.067,1.,sky);
+  // Retain the far valley layer, not a uniform veil across lit receivers.
+  float clearAir=(1.-rainStrength)*STYLE_MIX;
+  distFog*=mix(1.,.115+.57*smoothstep(9.,125.,dist),clearAir);
  horizon*=mix(vec3(.70,.83,.98),vec3(1.),max(endFog,rainStrength));
 #endif
  float fog=max(1.-exp(-distFog*densityAir),endFog);
@@ -84,6 +86,12 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
   float k=w.x*w.y*exp2(-abs(dist-tap.a)/(.32+.085*dist));
   scatter+=tap.rgb*k;norm+=k;
  }
+ #if FOG_STEPS <= 6
+ // Keep the depth rejection, but use the nearest field sample rather than
+ // launching a full integration on each silhouette lane in fast profiles.
+ if(norm>.01)scatter/=norm;
+ else scatter=textureLod(colortex15,uv,0.).rgb*min(1.,dist*.12);
+ #else
  if(norm>.01)scatter/=norm;
  else{
  float tmax=min(dist,76.);float dt=tmax/float(FOG_STEPS);
@@ -118,9 +126,13 @@ vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
   scatter+=(vis*beam+local*(.48+.64*rainStrength))*optical;
  }
  }
+ #endif
 #endif
+ #if LF_WORLD == 0
+  scatter*=mix(1.,.39+.38*smoothstep(15.,120.,dist),clearAir);
+ #endif
  if(isSky)return c+scatter*.33;
- return mix(c,horizon,fog)+scatter;
+  return mix(c,horizon,fog)+scatter;
 }
 void main(){
  float z=textureLod(depthtex0,uv,0.).r;vec3 p=worldAt(uv,z);

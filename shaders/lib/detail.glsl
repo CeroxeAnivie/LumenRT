@@ -3,6 +3,11 @@
 // Each list belongs to one world cell. A cleared head is also an empty
 // list, so an unloaded entity cannot leave a stale intersection next frame.
 const ivec3 DETAIL_HALF=HALF_GRID;
+// 12 x 8 x 12 drop-light masks in unused rows of the cleared counter plane.
+ivec3 dropMaskCell(ivec3 tile){
+ int i=tile.x+12*tile.y+96*tile.z;
+ return ivec3(96,32+(i&31),8+(i>>5));
+}
 const uint CORE_CAP=196608u,DETAIL_CAP=262144u;
 struct Patch { vec4 anchor;vec4 edgeU;vec4 edgeV;uvec4 info; };
 layout(std430,binding=0) buffer DetailPool {uvec4 closeMasks[32768];Patch patches[];};

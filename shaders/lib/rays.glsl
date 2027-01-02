@@ -9,6 +9,18 @@ vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
  return vec3(0.);
 #else
  vec3 s=shadowCoord(p);
+ #if RAY_STEPS <= 20 && LF_WORLD == 0
+ // Outside the useful footprint the rim is below a pixel. Do not issue
+ // eight more samples only to replace them with skylight at the border.
+ float edgeDistance=max(abs(s.x-.5),abs(s.y-.5));
+ if(edgeDistance>=.499)return vec3(smoothstep(.78,1.,sky));
+ #if RAY_STEPS <= 14
+ if(dot(p,p)>(RAY_STEPS==14?400.:100.)){
+  s.z-=abs(shadowProjection[2].z)*(.012+.00048*length(p));
+  return mix(shadowSample(s),vec3(smoothstep(.78,1.,sky)),smoothstep(.41,.499,edgeDistance));
+ }
+ #endif
+ #endif
  vec2 size=vec2(textureSize(shadowtex0,0));
  vec2 grid=s.xy*size-.5,base=floor(grid);
  vec2 w=mix(fract(grid),smoothstep(vec2(.09),vec2(.91),fract(grid)),.38);
@@ -28,12 +40,15 @@ vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
   float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-bias*scale;
   vec2 weights=mix(1.-w,w,side);
   vis+=shadowSample(vec3(uv,z))*weights.x*weights.y;
-  float blocker=textureLod(shadowtex1,uv,0.).r;
-  gap=max(gap,max(0.,z-blocker)/max(.00001,scale));
+   #if RAY_STEPS > 20
+   float blocker=textureLod(shadowtex1,uv,0.).r;
+   gap=max(gap,max(0.,z-blocker)/max(.00001,scale));
+   #endif
  }
  // The inner edge is always dominant. Only a thin outer rim receives
  // finite-disc light, even when a distant tree shadows a close receiver.
- float radius=mix(.18,.72,smoothstep(.03,3.8,gap));
+  #if RAY_STEPS > 20
+  float radius=mix(.18,.72,smoothstep(.03,3.8,gap));
  vec3 rim=vec3(0.);
  for(int i=0;i<4;i++){
   vec2 offset=(vec2(i&1,i>>1)*2.-1.)*radius/size;
@@ -41,7 +56,8 @@ vec3 sunVisibility(vec3 p,vec3 n,float sky,float rnd){
   float z=s.z+.5*shadowProjection[2].z*dot(gradient,delta)-scale*(.013+.64*length(delta));
   rim+=shadowSample(vec3(s.xy+offset,z));
  }
- vis=mix(vis,rim*.25,.18);
+  vis=mix(vis,rim*.25,.18);
+  #endif
  float border=smoothstep(.41,.499,max(abs(s.x-.5),abs(s.y-.5)));
  #if LF_WORLD == 1
   sky=1.;

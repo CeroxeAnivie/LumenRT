@@ -44,9 +44,14 @@ float baseRough(int id){
 }
 vec3 motionOffset(int id,vec3 w,vec3 mid){
  if((id!=4&&id!=5)||WIND<.01)return vec3(0.);
+ // Subpixel motion through a cutout turns into alternating sky and leaf
+ // samples. Use the same fade in the colour and shadow vertex passes.
+ vec3 delta=w-cameraPosition;
+ float windWeight=1.-smoothstep(16.*16.,56.*56.,dot(delta,delta));
+ if(windWeight<=0.)return vec3(0.);
  float t=frameTimeCounter*(1.+.52*rainStrength);
  float p=dot(w.xz,vec2(.38,.19))+.21*w.y;
- float strength=(id==5?.104*sat(.5-mid.y):.034)*WIND*(1.+rainStrength);
+  float strength=(id==5?.104*sat(.5-mid.y):.034)*WIND*(1.+rainStrength)*windWeight;
  float gust=.62+.32*sin(p*.32+t*.75);
  return strength*gust*vec3(sin(t*2.17+p)+.53*sin(t*3.5+p*1.85),.14*sin(p+t),.65*cos(t*1.82+p));
 }

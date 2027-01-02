@@ -71,6 +71,9 @@ void main(){
  }
  float j=.5;
  float z=textureLod(depthtex1,screen,0.).r;
+ // The opaque depth snapshot is final by the time translucency starts.
+ // A discarded sprite can force late Z; reject buried water before tracing.
+ if(gl_FragCoord.z>z+.000002)discard;
  float viewDistance=length(worldPos-eyeOrigin());
  float behind=max(0.,length(viewAt(screen,z))-viewDistance);
  bool submerged=water&&isEyeInWater==1;
@@ -113,9 +116,17 @@ void main(){
    targetPoint+=outgoing*remaining*parallelFace;
   }
   vec3 bent=projectPoint(targetPoint);
- vec2 margin=min(bent.xy,1.-bent.xy);
+ vec2 margin=.5*sceneScale-abs(bent.xy-.5);
  vec2 st=mix(screen,bent.xy,smoothstep(.0,.05,min(margin.x,margin.y)));
- float sampleZ=textureLod(depthtex1,st,0.).r;
+  // Compress the refracted footprint monotonically toward the edge. A
+  // fade driven by the *destination* UV reverses the bed as it leaves view.
+  if(water&&!submerged&&sheet<.1&&!basin){
+   vec2 offset=bent.xy-screen;
+   vec2 room=max(mix(screen,1.-screen,step(vec2(0.),offset))-.5*(1.-sceneScale),pixel());
+   vec2 ratio=abs(offset)/room;
+   st=screen+offset*inversesqrt(1.+ratio*ratio*1.12);
+  }
+  float sampleZ=textureLod(depthtex1,st,0.).r;
  float gap=length(viewAt(st,sampleZ))-viewDistance;
  #if REFLECT_STEPS >= 18
   // Refine the water/bed intersection in world space. Reject a bank, a
@@ -124,11 +135,14 @@ void main(){
    float bed=worldPos.y-worldAt(st,sampleZ).y;
    float target=clamp(bed/max(.26,-tr.y),0.,min(behind,3.8));
    vec2 candidate=projectPoint(worldPos+tr*target).xy;
-   if(inside(candidate)&&abs(target-travel)>.035){
+   if(inScene(candidate)&&abs(target-travel)>.035){
     float newZ=textureLod(depthtex1,candidate,0.).r;
     vec3 floorHit=worldAt(candidate,newZ);
     float err=length(floorHit-(worldPos+tr*target));
     float coherence=(1.-smoothstep(.04,.38+.2*target,err))*smoothstep(.01,.06,min(min(candidate.x,candidate.y),min(1.-candidate.x,1.-candidate.y)));
+    vec2 edgeRoom=min(screen,1.-screen);
+    vec2 demand=abs(candidate-screen)/max(edgeRoom,pixel());
+    coherence*=1.-smoothstep(.24,.65,max(demand.x,demand.y));
     if(newZ<.999999&&floorHit.y<worldPos.y-.02)st=mix(st,candidate,coherence);
    }
    if(bed<0.||sampleZ>=.999999)st=screen;
@@ -165,7 +179,7 @@ void main(){
   fresnel+=.036*(1.-fresnel)*pow(1.-cosI,2.3)*(1.-sheet);
  }
  float mirrorWeight=max(fresnel.r,max(fresnel.g,fresnel.b))*occlusion;
- vec3 reflected=reflectScene(worldPos+n*.006,R,rough,lm.y,j,mirrorWeight);
+ vec3 reflected=reflectScene(worldPos+n*.006,R,rough,lm.y,j,mirrorWeight,water&&!submerged&&!basin&&sheet<.1);
  if(submerged){
   reflected=throughWater(reflected,6.,linearize(tint.rgb),lm.y);
   if(tr.y>.01&&textureLod(depthtex1,st,0.).r>.999999)scene=atmosphere(tr);
@@ -184,7 +198,37 @@ void main(){
   highlight=sunDisc*1.34+highlight*.18+path*(.33+1.36*pow5(1.-cosI));
  }
  vec3 spec=vec3(0.);
- if(highlight>.0002)spec=solarLight()*sunVisibility(worldPos,n,lm.y,j)*highlight*(1.-rough)*sat(dot(n,lightDir())*5.)*cloudShadow(worldPos);
+ vec3 radiance=solarLight()*highlight*sat(dot(n,lightDir())*5.);
+ #if LF_WORLD == 0
+ if(water&&!submerged&&!basin&&sheet<.1){
+  // The apparent solar disc remains bright even as horizontal irradiance
+  // tends to zero. Integrate unresolved slopes about the reflected ray.
+  vec3 sun=sunDir();float facing=dot(R,sun);
+  if(facing>.73&&sun.y>-.034&&lm.y>.32){
+   float footprint=smoothstep(.035,.29,surfacePixel);
+   float spread=.030+.014*footprint+.021*rainStrength;
+   float stretch=.095+.060*dusk()+.024*rainStrength;
+   float across=dot(R.xz,vec2(-sun.z,sun.x))/max(.45,length(sun.xz));
+   float v=(R.y-sun.y)/stretch;
+   float r2=sq(across/spread)+v*v;
+   float ridge=dot(n.xz,sun.xz);
+   vec2 windUV=w.xz*vec2(5.3,3.4)+frameTimeCounter*vec2(-1.23,.46);
+   float flake=lfNoise(windUV+19.*n.xz)-.5;
+   float facet=smoothstep(-.024,.052,ridge+.155*flake);
+   float core=mix(.035+10.2*facet*facet,3.4,footprint)/sq(1.+r2);
+   float halo=.038/sq(1.+r2*.17);
+   float openSky=smoothstep(.32,.92,lm.y)*smoothstep(-.034,.043,sun.y)*smoothstep(.73,.93,facing);
+   float energy=(core+halo)*openSky*sq(1.-rainStrength)*(.36+.64*pow5(1.-cosI));
+   vec3 disk=mix(vec3(68.,31.,7.8),vec3(98.,89.,71.),smoothstep(.015,.35,sun.y));
+   // At noon use the actual angular distance instead of stretching the
+   // low-sun path into a hot patch when looking steeply down.
+   float noon=smoothstep(.28,.78,sun.y);
+   float glint=1./sq(1.+max(0.,1.-facing)*1750.);
+   radiance=mix(radiance+disk*energy*(1.-.4*footprint),solarLight()*(.12*highlight+1.24*glint),noon);
+  }
+ }
+ #endif
+ if(max(radiance.r,max(radiance.g,radiance.b))>.0002)spec=radiance*sunVisibility(worldPos,n,lm.y,j)*(1.-rough)*cloudShadow(worldPos);
  Incident lamps=Incident(vec3(0.),vec3(0.));
   if(gridWeight(worldPos)>.01){
    lamps=traceLights(worldPos+n*.003,n,V,materialF0(base,code),rough,.5,LOCAL_SOURCES,true,water);
@@ -214,7 +258,7 @@ void main(){
     float original=length(area);
     float compression=clamp(original/max(original*.32,footprint+1e-8),.5,3.);
     float detail=caustic(floorPos+cameraPosition);
-    float sparkle=(.27*(compression-1.)+.24*detail)*exp(-thickness*.22);
+    float sparkle=(.46*(compression-1.)+1.18*detail-.10)*exp(-thickness*.22);
     float irradiance=day()*lm.y*(1.-rainStrength)*(1.-sheet)*smoothstep(.04,.31,drop);
     irradiance*=1.-smoothstep(.064,.28,surfacePixel);
     if(irradiance>.002){
@@ -223,6 +267,13 @@ void main(){
     }
    }
    #endif
+   // Let the bed keep its own colours in the shallows, then absorb red
+   // earlier than green. Keep sheets and cauldrons optically thin.
+   if(!basin){
+    float pool=(1.-sheet)*smoothstep(.1,2.8,thickness);
+    scene*=mix(vec3(1.),vec3(.49,.82,.79),pool);
+    scene*=1.-.36*dusk()*smoothstep(.08,.68,thickness)*(1.-sheet);
+   }
    scene=throughWater(scene,thickness,linearize(tint.rgb),lm.y);
    fresnel*=mix(.62,1.,smoothstep(.03,.57,thickness));
   }

@@ -32,6 +32,8 @@ ivec3 outerTile(ivec3 g){return ivec3(g.x+64*(g.z&3),g.y+32*((g.z>>2)&3),256+(g.
 // planes beyond it hold eight 16-block occupancy bits per 32-block brick.
 ivec3 farBrick(ivec3 c){ivec3 b=c>>5;return ivec3(574+(b.x>>1),b.y+4*(b.x&1),6+b.z);}
 const ivec3 OUTER_TOP=ivec3(574,0,14);
+// 16 x 8 x 16 receiver groups, behind the cloud cache in the source image.
+ivec3 outerLampGroup(ivec3 g){return ivec3(580+g.x+16*(g.z&1),g.y,12+(g.z>>1));}
 ivec3 nearBrick(ivec3 c){return ivec3(574,8,6)+(c>>4);}
 float sat(float v){return clamp(v,0.,1.);}
 vec3 sat(vec3 v){return clamp(v,0.,1.);}
@@ -50,11 +52,12 @@ vec3 sunDir(){return worldDir(sunPosition);}
 vec3 lightDir(){return worldDir(shadowLightPosition);}
 float day(){return smoothstep(-.12,.23,sunDir().y);}
 float dusk(){return 1.-smoothstep(.0,.38,abs(sunDir().y));}
-vec3 viewAt(vec2 uv,float depth){vec4 q=gbufferProjectionInverse*vec4(uv*2.-1.,depth*2.-1.,1.);return q.xyz/max(q.w,1e-6);}
+vec3 viewAt(vec2 uv,float depth){vec4 q=gbufferProjectionInverse*vec4((uv*2.-1.)/sceneScale,depth*2.-1.,1.);return q.xyz/max(q.w,1e-6);}
 vec3 worldAt(vec2 uv,float depth){return (gbufferModelViewInverse*vec4(viewAt(uv,depth),1.)).xyz;}
 vec3 eyeOrigin(){return gbufferModelViewInverse[3].xyz;}
-vec3 projectPoint(vec3 p){vec4 q=gbufferProjection*gbufferModelView*vec4(p,1.);return q.xyz/max(.00001,q.w)*.5+.5;}
-vec2 previousUV(vec3 w){vec4 p=gbufferPreviousProjection*gbufferPreviousModelView*vec4(w+(cameraPosition-previousCameraPosition),1.);return p.w>0.?p.xy/p.w*.5+.5:vec2(-1.);}
+vec3 projectPoint(vec3 p){vec4 q=gbufferProjection*gbufferModelView*vec4(p,1.);q.xy*=sceneScale;return q.xyz/max(.00001,q.w)*.5+.5;}
+vec2 previousUV(vec3 w){vec4 p=gbufferPreviousProjection*gbufferPreviousModelView*vec4(w+(cameraPosition-previousCameraPosition),1.);return p.w>0.?p.xy/p.w*(.5*sceneScale)+.5:vec2(-1.);}
+bool inScene(vec2 q){return all(lessThan(abs(q-.5),vec2(sceneScale*.499)));}
 bool inside(vec2 uv){return all(greaterThan(uv,vec2(.001)))&&all(lessThan(uv,vec2(.999)));}
 vec3 gridPoint(vec3 relative){return relative+fract(cameraPosition)+vec3(HALF_GRID);}
 bool inGrid(ivec3 p){return all(greaterThanEqual(p,ivec3(0)))&&all(lessThan(p,GRID));}

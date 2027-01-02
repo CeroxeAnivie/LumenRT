@@ -11,6 +11,8 @@ uniform sampler2D gtexture;
 uniform sampler2D specular;
 #endif
 layout(r32ui) uniform uimage3D lfCells,lfFaceData,lfFaceUV,lfOuter;
+#else
+uniform int entityId,currentRenderedItemId;
 #endif
 out vec2 vertexUV;
 out vec4 vertexTint;
@@ -25,6 +27,10 @@ void main(){
  vec4 v=gl_ModelViewMatrix*gl_Vertex;
  texUV=(gl_TextureMatrix[0]*gl_MultiTexCoord0).xy;
  tint=gl_Color;family=0;parentCell=ivec3(-1);shapeFlags=0;
+#ifndef LF_TERRAIN
+ int lamp=currentRenderedItemId&63;
+ if(entityId==301&&currentRenderedItemId>0&&lamp>=10&&lamp<=17)shapeFlags=lamp;
+#endif
 #ifdef LF_TERRAIN
  vec3 p=(shadowModelViewInverse*v).xyz;
   int model=max(int(mc_Entity.x+.5),0);family=model&63;shapeFlags=model>>8;

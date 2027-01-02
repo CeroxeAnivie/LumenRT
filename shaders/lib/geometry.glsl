@@ -1,7 +1,11 @@
 #ifndef LF_GEOMETRY
 #define LF_GEOMETRY
 #include "/lib/material.glsl"
-uniform usampler3D lfGrid,lfLights;
+uniform usampler3D lfGrid;
+#ifndef LF_LIGHTS_UNIFORM
+#define LF_LIGHTS_UNIFORM
+uniform usampler3D lfLights;
+#endif
 uniform sampler2D lfAtlas;
 #include "/lib/detail.glsl"
 #include "/lib/faces.glsl"

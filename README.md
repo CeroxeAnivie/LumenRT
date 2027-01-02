@@ -1,26 +1,24 @@
-# LumenRT 1.0.0 RC6
+# LumenRT
 
-LumenRT 是面向 Minecraft Java 1.20.x、1.21.x 和 26.x 的 Iris 光影包。它保留了原版的像素风格和方形日月，用局部光线追踪处理灯光、阴影和间接照明，支持水面反射、折射及 LabPBR 1.3 材质。
+**[下载最新版](https://github.com/CeroxeAnivie/LumenRT/releases)**　·　[安装说明](docs/setup.md)　·　[兼容性与版本搭配](docs/compatibility.md)　·　[常见问题](docs/troubleshooting.md)
 
-支持 OpenGL；26.3 至 26.4.1 搭配表中 Iris 1.12 系列还可使用 Vulkan。无需硬件光追支持。
+LumenRT 是一款适用于 Minecraft Java 版的 Iris 光影包。它保留原版的像素纹理和方形日月，用局部光线追踪表现灯火投影、墙面反光与水中倒影。支持 OpenGL 和 Vulkan，无需硬件光追。
 
-[版本搭配](docs/compatibility.md) · [安装说明](docs/setup.md) · [画面设置](docs/tuning.md) · [常见问题](docs/troubleshooting.md)
+[![蓝调暮色中的水上鸟居，浮灯在水面投下金色倒影](docs/images/jetty.jpg)](docs/images/jetty.jpg)
 
-![暮色中的水上鸟居，夕阳与灯火映在浅滩上](docs/images/jetty.jpg)
-
-| [![落日下的浅滩与远山](docs/images/river.jpg)](docs/images/river.jpg) | [![藏书楼里，吊灯和灵魂灯笼照亮木制书架](docs/images/lanterns.jpg)](docs/images/lanterns.jpg) |
+| [![晴空映入河湾，水下可见石阶](docs/images/river.jpg)](docs/images/river.jpg) | [![窗边的书桌与灯光下的彩色书脊](docs/images/lanterns.jpg)](docs/images/lanterns.jpg) |
 |:---:|:---:|
-| 浅滩落日 | 藏书楼灯火 |
+| 晴日河湾 | 窗边书房 |
 
-*实拍于 Minecraft Java 26.2，使用 RC6「极致画质」、琥珀配色和 LabPBR 资源包。也可直接使用原版材质。*
+*游戏内实拍 · 极致画质 · 冷银 · LabPBR 材质。点击图片查看大图。*
 
 ## 安装
 
 1. 安装和游戏版本匹配的 Fabric API、Iris 和 Sodium。更换图形后端后重启游戏。
-2. 将 `LumenRT-1.0.0-rc6.zip` 放入 Iris 的光影包文件夹。
+2. 在[发布页](https://github.com/CeroxeAnivie/LumenRT/releases)下载最新发布的 `LumenRT-*.zip` 附件，直接放入 Iris 的光影包文件夹，无需解压。
 3. 在光影包列表中选中 LumenRT，点击「应用」。
 
-默认使用「性能优先」和「琥珀」。切换性能档位不会重置调色和曝光。白平衡、测光、色调曲线和昼夜曝光见[画面设置](docs/tuning.md)。
+默认使用「性能优先」和「冷银」。配色从暖到冷依次为「琥珀」「原野」「冷银」。切换性能档位不会重置调色和曝光。白平衡、测光、色调曲线和昼夜曝光见[画面设置](docs/tuning.md)。
 
 ## 使用指南
 

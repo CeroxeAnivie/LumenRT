@@ -10,7 +10,7 @@ void main(){
   float sum=0.;float count=0.;float bright=0.;float shoulderArea=0.;
  for(int y=0;y<10;y++)for(int x=0;x<16;x++){
   vec2 q=(vec2(x,y)+.5)/vec2(16.,10.);
-  vec4 s=textureLod(colortex7,q,0.);
+  vec4 s=textureLod(colortex7,sceneUV(q),0.);
   float w=(s.a>6000.?.24:1.)*max(.1,1.-dot(q-.5,q-.5)*2.);
   float Y=lum(s.rgb);
   #if METER_MODE == 0

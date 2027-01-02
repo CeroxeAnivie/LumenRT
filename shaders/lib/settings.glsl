@@ -1,9 +1,12 @@
 #ifndef LF_CONFIG
 #define LF_CONFIG
-#define RAY_STEPS 20 // [10 14 20 28 40]
+#define SCENE_SCALE 100 // [60 65 70 75 80 85 90 95 100]
+const float sceneScale=float(SCENE_SCALE)*.01;
+vec2 sceneUV(vec2 q){return (q-.5)*sceneScale+.5;}
+#define RAY_STEPS 14 // [10 14 20 28 40]
 #define LOCAL_SOURCES 2 // [1 2 3 4]
-#define GI_RAYS 2 // [1 2 3 4]
-#define REFLECT_STEPS 18 // [0 10 18 28 40]
+#define GI_RAYS 1 // [1 2 3 4]
+#define REFLECT_STEPS 14 // [0 10 14 18 28 40]
 #define GI_GAIN 1.00 // [0.50 0.75 1.00 1.25 1.50]
 #define LAMP_GAIN 1.00 // [0.50 0.75 1.00 1.25 1.50 2.00]
 #define CLOUD_STEPS 10 // [0 6 10 14 20]
@@ -17,7 +20,7 @@
 #define WIND 1.00 // [0.00 0.50 1.00 1.50]
 #define BLOOM 0.14 // [0.00 0.06 0.10 0.14 0.20 0.30]
 #define EXPOSURE 1.00 // [0.50 0.65 0.80 1.00 1.20 1.40 1.75 2.00]
-#define COLOR_STYLE 1 // [0 1 2 3]
+#define COLOR_STYLE 2 // [1 0 2]
 #define WHITE_KELVIN 6500 // [2800 3200 3600 4000 4500 5000 5500 5800 6000 6200 6500 6800 7000 7500 8000 8500 9000 10000]
 #define VIBRANCE 0.08 // [0.00 0.04 0.08 0.12 0.16 0.20 0.25 0.30 0.40 0.50 0.65 0.80 1.00]
 #define SHOULDER 0.35 // [0.00 0.10 0.20 0.30 0.35 0.40 0.50 0.60 0.70 0.80 0.90 1.00]
@@ -72,10 +75,10 @@
 #define ADAPT_EYE
 #define CONTACT_SHADOWS
 #ifdef LF_SHADOW_DIRECTIVES
-const int shadowMapResolution = 2048; // [1024 1536 2048 3072 4096]
+const int shadowMapResolution = 1536; // [1024 1536 2048 3072 4096]
 #endif
 #if defined(LF_SHADOW_DIRECTIVES) || defined(LF_OUTER_RANGE)
-const float shadowDistance = 112.0; // [64.0 80.0 112.0 144.0 192.0]
+const float shadowDistance = 80.0; // [64.0 80.0 112.0 144.0 192.0]
 #endif
 const float shadowDistanceRenderMul = 1.0;
 const float voxelDistance = 50.0;

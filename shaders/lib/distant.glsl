@@ -4,6 +4,7 @@ uniform usampler3D lfDistant;
 // The outer field retains one material per block. The 4-block index skips
 // empty space only; a single opaque wall still intersects at its actual face.
 #if defined(LF_OUTER_RANGE) || defined(LF_SHADOW_DIRECTIVES)
+#include "/lib/sun_sample.glsl"
 float outerWeight(vec3 p){
  vec3 edge=vec3(OUTER_HALF)-abs(outerPos(p)-vec3(OUTER_HALF));
  return smoothstep(1.,10.,min(edge.x,min(edge.y,edge.z)))*(1.-smoothstep(shadowDistance*.84,shadowDistance,length(p.xz)));
@@ -21,7 +22,8 @@ SurfaceHit outerRay(vec3 p,vec3 d,float start,float limit,ivec3 source){
    entry=mix(entry,vec3(-1e9),lessThan(abs(d),vec3(1e-8)));
    normal=faceNormal(faceOf(-sg*vec3(greaterThanEqual(entry,vec3(max(entry.x,max(entry.y,entry.z)))))));
   }
- for(int i=0;i<96&&t<limit;i++){
+  // No contribution can survive a sufficiently deep stack of filters.
+  for(int i=0;i<96&&t<limit;i++){
   ivec3 c=ivec3(floor(initial+d*(t+.0001)));
   if(!outerInside(c)||all(equal(c,source)))break;
   int span=1;
@@ -41,7 +43,10 @@ SurfaceHit outerRay(vec3 p,vec3 d,float start,float limit,ivec3 source){
    uint b=texelFetch(lfDistant,c,0).r;
    if(b!=0u){
     int id=voxelId(b);
-    if(passing(id))hit.filterRGB*=filterVoxel(b,max(.0,nextT-t));
+    if(passing(id)){
+     hit.filterRGB*=filterVoxel(b,max(.0,nextT-t));
+     if(max(hit.filterRGB.r,max(hit.filterRGB.g,hit.filterRGB.b))<.001)return hit;
+    }
     else{
      float y0=initial.y+d.y*t-float(c.y),y1=initial.y+d.y*nextT-float(c.y);
      if((id!=19||min(y0,y1)<.5)&&(id!=20||max(y0,y1)>.5)){
@@ -60,6 +65,7 @@ SurfaceHit outerRay(vec3 p,vec3 d,float start,float limit,ivec3 source){
 }
 vec3 outerLamps(vec3 p,vec3 n){
  vec3 at=outerPos(p);ivec3 tile=ivec3(floor(at))>>2;
+ if(outerInside(tile*4)&&texelFetch(lfLights,outerLampGroup(tile>>2),0).r==0u)return vec3(0.);
  vec3 total=vec3(0.);
  for(int z=-2;z<=2;z++)for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){
   ivec3 g=tile+ivec3(x,y,z);if(!outerInside(g*4))continue;
@@ -74,20 +80,32 @@ vec3 outerLamps(vec3 p,vec3 n){
  }
  return total*LAMP_GAIN;
 }
-vec3 distantBounce(vec3 p,vec3 d,float start,vec3 fallback,float sky){
- SurfaceHit h=outerRay(p,d,start,128.,ivec3(-1));
+vec3 distantBounce(vec3 p,vec3 d,float start,vec3 fallback,float sky,out float hitRange){
+  SurfaceHit h=outerRay(p,d,start,128.,ivec3(-1));
+  hitRange=h.bits==0u?0.:h.t;
  if(h.bits==0u)return fallback*h.filterRGB;
  vec3 q=p+d*h.t;
  vec3 light=skyLight()*(.18+.35*sat(h.normal.y))*sky;
   float nl=sat(dot(h.normal,lightDir()));
   vec3 outside=q+h.normal*.003;
   if(nl>.001&&sky>.01){
-   SurfaceHit shadow=outerRay(outside,lightDir(),0.,96.,ivec3(-1));
-   if(shadow.bits==0u)light+=solarLight()*shadow.filterRGB*(.18*nl*sky*sky);
+   // Reuse the light-view projection for secondary hits inside its valid
+   // footprint. Beyond it we still need the outer visibility traversal.
+   vec3 sc=shadowCoord(outside+h.normal*.05);
+   if(max(abs(sc.x-.5),abs(sc.y-.5))<.47&&sc.z>.0&&sc.z<1.){
+    sc.z-=.00016;
+    light+=solarLight()*shadowSample(sc)*(.18*nl*sky*sky);
+   }else{
+    SurfaceHit shadow=outerRay(outside,lightDir(),0.,96.,ivec3(-1));
+    if(shadow.bits==0u)light+=solarLight()*shadow.filterRGB*(.18*nl*sky*sky);
+   }
   }
   if(voxelPower(h.bits)<.001)light+=outerLamps(outside,h.normal)*.72;
  vec3 result=linearize(voxelTint(h.bits))*light+voxelEmission(h.bits)*LAMP_GAIN*4.8;
- return h.filterRGB*mix(fallback,result,outerWeight(q));
+  return h.filterRGB*mix(fallback,result,outerWeight(q));
+}
+vec3 distantBounce(vec3 p,vec3 d,float start,vec3 fallback,float sky){
+ float unused;return distantBounce(p,d,start,fallback,sky,unused);
 }
 #endif
 

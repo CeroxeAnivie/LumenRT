@@ -51,7 +51,15 @@ void main(){
    float tag=facetTag(b,f);
    vec4 prior=vec4(0.);
    if(reuse&&HISTORY>0.)prior=cachedFace(c,face,true);
-   bool valid=reuse&&HISTORY>0.&&prior.a==tag&&all(lessThanEqual(abs(prior.rgb),vec3(16.)));
+    bool valid=reuse&&HISTORY>0.&&prior.a==tag&&all(lessThanEqual(abs(prior.rgb),vec3(16.)));
+    #if GI_RAYS<=2
+    // Rotate whole spatial groups so neighbouring invocations reuse together.
+    // Moving emitters and geometry retain the existing surface-tag check.
+    if(valid&&dot(center,center)>64.&&((int(gl_WorkGroupID.x)+int(gl_WorkGroupID.z)*3+frameCounter)&(GI_RAYS==1?3:1))!=0){
+     if((frameCounter&1)==0)imageStore(lfCacheA,at,prior);else imageStore(lfCacheB,at,prior);
+     continue;
+    }
+    #endif
    // Re-evaluate direct visibility every frame. Reuse only the residual
    // diffuse component on distant, stable faces, staggered in world space.
    vec3 direct=incidentSun(p,n)+pointLights(p,n,n,vec3(0.),1.,h.y,min(LOCAL_SOURCES,3),false).diffuse;

@@ -38,4 +38,5 @@ void main(){
  v.xyz+=mat3(gbufferModelView)*offset;worldPos+=offset;
 #endif
  gl_Position=gl_ProjectionMatrix*v;
+ gl_Position.xy*=sceneScale;
 }

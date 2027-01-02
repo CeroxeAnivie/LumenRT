@@ -8,9 +8,8 @@ uniform sampler2D depthtex0;
 /* RENDERTARGETS: 15 */
 layout(location=0) out vec4 fogField;
 float fogPhase(){
- // Scramble the stratum within blocks of pixels, then decorrelate frames when accumulation is on.
- float seed=hash12(gl_FragCoord.xy);
- return HISTORY>0.?fract(seed+float(frameCounter%64)*.618034):seed;
+ // Stable stratification: the fog field has no independent temporal history.
+ return .5+.76*(interleaved(gl_FragCoord.xy)-.5);
 }
 vec3 air(vec3 c,vec3 p,vec3 d,float dist,bool isSky){
  if(isEyeInWater!=0)return vec3(0.);

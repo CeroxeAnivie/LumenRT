@@ -1,6 +1,8 @@
 #include "/lib/common.glsl"
 #include "/lib/material.glsl"
 #include "/lib/emitters.glsl"
+#define LF_BUILD_SHADOW_FIELD
+#include "/lib/sky.glsl"
 layout(r32ui) uniform readonly uimage3D lfCells;
 layout(r32ui) uniform uimage3D lfSources;
 uniform usampler3D lfDetail,lfDistant;
@@ -61,6 +63,13 @@ vec3 readFlux(ivec3 p){
 }
 void main(){
  ivec3 cell=ivec3(gl_GlobalInvocationID);
+ #if LF_WORLD == 0 && CLOUD_STEPS > 0
+ if(cell.y<4&&cameraPosition.y<=173.){
+  ivec2 tile=cell.xz+96*ivec2(cell.y&1,cell.y>>1);
+  float transmission=integrateCloudShadow(vec3(tile.x-96,0,tile.y-96)*2.);
+  imageStore(lfSources,cloudSlot(tile),uvec4(floatBitsToUint(transmission)));
+ }
+ #endif
  // One thread per 4-block far tile. Build the upper index after all
  // geometry writes; no additional terrain atomics or volume clears.
  if(all(lessThan(cell,ivec3(64,32,64)))){
@@ -68,6 +77,12 @@ void main(){
   if(mask!=0u){
    imageAtomicOr(lfSources,farBrick(cell*4),octantBit(cell>>1));
    imageAtomicMax(lfSources,OUTER_TOP,uint((cell.y+1)*4));
+   // Mark every group whose 5x5x5 tile search can reach this emitter.
+   if(texelFetch(lfDistant,outerTile(cell)+ivec3(0,0,4),0).r!=0u){
+    ivec3 first=max(cell-2,ivec3(0))>>2,last=min(cell+2,ivec3(63,31,63))>>2;
+    for(int z=first.z;z<=last.z;z++)for(int y=first.y;y<=last.y;y++)for(int x=first.x;x<=last.x;x++)
+     imageAtomicOr(lfSources,outerLampGroup(ivec3(x,y,z)),1u);
+   }
   }
  }
  if(gl_LocalInvocationIndex==0u){occupancy=0u;signature=0u;}

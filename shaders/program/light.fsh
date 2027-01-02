@@ -10,6 +10,29 @@ uniform sampler2D depthtex1;
 /* RENDERTARGETS: 4 */
 layout(location=0) out vec4 lit;
 uniform sampler2D colortex12,colortex13;
+vec3 droppedLight(vec3 p,vec3 n){
+ ivec3 cell=ivec3(floor(gridPoint(p)));
+ if(!inGrid(cell))return vec3(0.);
+ uint mask=texelFetch(lfDetail,dropMaskCell(cell>>3),0).r;
+ int remaining=LOCAL_SOURCES;
+ vec3 sum=vec3(0.);
+ while(mask!=0u){
+  int i=findLSB(mask);mask&=mask-1u;
+  ivec3 slot=ivec3(96,32+i,0);
+  uint count=texelFetch(lfDetail,slot+ivec3(0,0,3),0).r;
+  if(count==0u)continue;
+  vec3 source=vec3(texelFetch(lfDetail,slot,0).r,texelFetch(lfDetail,slot+ivec3(0,0,1),0).r,texelFetch(lfDetail,slot+ivec3(0,0,2),0).r)/(256.*float(count))-64.;
+  vec3 delta=source-p;float d2=dot(delta,delta);
+  if(d2>=100.||d2<.0001)continue;
+  vec3 L=delta*inversesqrt(d2);float cosine=dot(n,L);
+  if(cosine<=0.)continue;
+  int id=int(texelFetch(lfDetail,slot+ivec3(0,0,4),0).r&63u);
+  vec3 T=d2<.09?vec3(1.):segmentVisibility(p+n*.008,source-L*.29,ivec3(-1));
+  sum+=lampColor(id)*T*(id==15?1.25:id==11?4.2:6.8)*cosine*sq(1.-d2*.01)/(.63+d2);
+  if(--remaining==0)break;
+ }
+ return sum*LAMP_GAIN;
+}
 vec4 upsampleGI(vec3 p,vec3 n){
  if(gridWeight(p)<.001)return vec4(0.);
  ivec2 size=textureSize(colortex11,0);vec2 q=uv*vec2(size)-.5;
@@ -45,7 +68,14 @@ void main(){
  #if LF_WORLD == 0 && CLOUD_STEPS > 0
   vec4 tags=textureGather(colortex11,uv,3);
   if(all(lessThan(tags,vec4(-.5)))){
-   cloud=textureLod(colortex11,uv,0.);cloud.a=sat(-cloud.a-1.);
+    cloud=textureLod(colortex11,uv,0.);cloud.a=sat(-cloud.a-1.);
+    // Reconstruct distant cloud edges from the four transmittances already
+    // fetched. Preserve the ratio of in-scattering to covered area.
+    float cover=1.-cloud.a;
+    float span=max(max(tags.x,tags.y),max(tags.z,tags.w))-min(min(tags.x,tags.y),min(tags.z,tags.w));
+    float detail=(1.-smoothstep(.2,.58,abs(d.y)))*smoothstep(.04,.46,span);
+    float sharp=mix(cover,smoothstep(.045,.955,cover),.65*detail);
+    cloud.rgb*=sharp/max(.0001,cover);cloud.a=1.-sharp;
   }else cloud=cloudLayer(d,uv); // restore fine silhouettes at branches and roof edges
  #endif
   lit=vec4(fullSky(d,cloud),1.);return;
@@ -59,15 +89,26 @@ void main(){
   vec3 plane=cross(dFdx(p),dFdy(p));
   plane=dot(plane,plane)>1e-18?normalize(plane):n;
   if(dot(plane,n)<0.)plane=-plane;
-  if(dot(plane,n)<.48)plane=n;
+  if(dot(plane,n)<.18)plane=n;
+  vec3 major=abs(plane);
+  if(max(major.x,max(major.y,major.z))>.999)plane=sign(plane)*step(vec3(.999),major);
   float bias=clamp(.0008+dot(p,p)*.000002,.0008,.009);
   int code=int(round(mat.r*255.));int id=code&63;float rough=nr.a;float metal=metallic(mat.g);
  float nl=dot(n,L);float nv=max(.05,dot(n,v));float sky=lm.g;
  float jitter=interleaved(gl_FragCoord.xy);
  vec3 vis=vec3(0.);
- if(nl>0.||mat.b>.0||DEBUG_VIEW==5)vis=sunVisibility(p,nl<0.?-n:n,sky,jitter)*cloudShadow(p);
+ // A tilted normal texel cannot expose a wall whose geometric plane is
+ // parallel to the light. Fade before the shadow projection degenerates.
+ float planeSun=dot(plane,L);
+ float horizon=mat.b>.0?1.:smoothstep(.001,.098,planeSun);
+ #if LF_WORLD == 0
+  // A missing caster outside the shadow volume is not an opening in a
+  // sealed cave. Use the receiver's skylight, not the player's brightness.
+  horizon*=smoothstep(.001,.14,sky);
+ #endif
+ if(horizon>0.&&(nl>0.||mat.b>.0||DEBUG_VIEW==5))vis=sunVisibility(p,planeSun<0.?-plane:plane,sky,jitter)*cloudShadow(p)*horizon;
  if(mat.a>.95){vis=vec3(smoothstep(.48,.98,sky));p=eyeOrigin()-v*.66;}
- else if(nl>.0&&lum(vis)>.001)vis*=contact(p+n*.036,L,jitter);
+ else if(nl>.0&&lum(vis)>.001)vis*=contact(p+plane*.036,L,jitter);
  vec3 sun=solarLight()*vis*base.a;
  vec3 h=unit(L+v);float nh=sat(dot(h,n));float vh=sat(dot(h,v));
  float a=max(.0025,sq(rough));float k=sq(rough+1.)*.125;
@@ -130,23 +171,55 @@ void main(){
    lights.diffuse=fluxAt(receiver+n*.18)*.25;
   }
  }
- vec3 flux=lights.diffuse;
+  if(code>=128&&coverage>.001){
+   // Preserve small facets when none of the four coarse taps represents
+   // the receiving plane. Use a continuous fill rather than a hard switch.
+   float trust=smoothstep(.002,.24,lum(lights.diffuse));
+   lights.diffuse=mix(fluxAt(receiver+n*.12)*.19,lights.diffuse,.42+.46*trust);
+   lights.specular*=.54;
+  }
+  vec3 flux=lights.diffuse;
  vec3 distant=vanilla;
  if(coverage<.999&&outerWeight(p)>.001&&lm.r>.045){
   vec3 lamps=outerLamps(p+n*.038,n);
   distant=mix(vanilla,lamps+.09*vanilla,outerWeight(p));
  }
- vec3 local=mix(distant,flux+vanilla*.018,coverage)+heldLight(p,n);
+ vec3 local=mix(distant,flux+vanilla*.018,coverage);
+ if(mat.a<.95)local+=heldLight(p,n)+droppedLight(p,n);
+ else local+=min(heldLight(p,n),vec3(.38));
  gloss+=coverage*lights.specular;
  float giTrust=coverage*(mat.a>.95?0.:1.);
  vec3 skyFill=hemiLight*mix(1.,.12,giTrust);
- vec3 ambient=skyFill+gi.rgb*GI_GAIN+vec3(.002,.0026,.004)+nightVision*vec3(.26,.31,.29);
+  vec3 ambient=skyFill+gi.rgb*GI_GAIN+vec3(.002,.0026,.004)+nightVision*vec3(.26,.31,.29);
+  // Shape the key/fill ratio before albedo. Preserve bounced colour in
+  // occluded areas and roll back the change in genuinely low light.
+  float keyStrength=lum(direct+local);
+  float fillStrength=lum(ambient);
+  float litWeight=smoothstep(.006,.16,keyStrength+fillStrength);
+  float keyShare=keyStrength/(.012+keyStrength+fillStrength);
+  float shape=STYLE_MIX*litWeight*(1.-sat(nightVision));
+  ambient*=1.-shape*(.30-.14*keyShare);
+  local*=1.+shape*(.36*keyShare-.13);
+  direct*=1.+.24*shape;
 // Rough conductors reflect a broad lobe of the local field, never a diffuse albedo lobe.
  vec3 diffuse=base.rgb*(1.-metal)*(1.-F0);
  vec3 roughLight=F0*(local*.40+ambient*.73)*mix(.14,1.,smoothstep(.16,.72,rough))*ao;
  vec3 surface=diffuse*(direct+local*mix(.36,1.,ao)+ambient*ao)+gloss+roughLight;
  vec3 emissive=mix(base.rgb,lampColor(id)*max(.1,lum(base.rgb)),code<64&&id>=10&&id<=17?.57:0.);
- surface+=emissive*lm.a*5.2*LAMP_GAIN;
+  if(mat.a<.25&&lm.a>.0&&(id==13||id==14||id==17)){
+   // The visible diffuser is not the energy injected into the light grid.
+   // Keep the sprite's chroma and distinguish its differently facing sides.
+   float face=.68+.24*plane.y+.095*abs(plane.x);
+   float e=lm.a*LAMP_GAIN;
+   surface=surface/(1.+max(surface.r,max(surface.g,surface.b))*e*1.8)
+          +base.rgb*face*(.74*e/(1.+e));
+  }else surface+=emissive*lm.a*5.2*LAMP_GAIN;
+ if(mat.a>.95&&(lm.a>.001||max(heldBlockLightValue,heldBlockLightValue2)>0)){
+  float face=.63+.37*sat(n.y*.65+.35);
+  float bright=max(surface.r,max(surface.g,surface.b));
+  vec3 textured=base.rgb*face*(.35+.17*sat(lm.a));
+  surface=mix(surface/(1.+1.08*bright),textured,smoothstep(.18,1.,bright)*.94);
+ }
  surface+=base.rgb*lightningBoltPosition.w*sky*1.85;
 #ifdef CAUSTICS
  if(isEyeInWater==1)surface+=base.rgb*direct*caustic(p+cameraPosition);

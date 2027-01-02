@@ -33,7 +33,10 @@ vec3 atmosphere(vec3 d){
  vec3 rayleigh=path*vec3(.75,1.,1.26)*(.70+.38*mu*mu);
  vec3 c=mix(vec3(.0015,.0034,.011)+vec3(.009,.017,.031)*exp(-h*5.),mix(sky,rayleigh,.30),D);
  float phase=.048*inversesqrt(max(.003,1.014-mu));
- c+=dayBeam*trans*(phase+1.15*pow(sun,85.)+.62*pow(sun,540.))*(.27+.73*sat(mass*.34));
+ // Limit the high-sun forward scatter itself, never darken the sky behind it.
+ float scatter=phase+1.15*pow(sun,85.)+.62*pow(sun,540.);
+ scatter/=1.+.85*smoothstep(.10,.52,s.y)*scatter;
+ c+=dayBeam*trans*scatter*(.27+.73*sat(mass*.34));
  // A cold wedge on the antisolar horizon lies below a narrow rose belt.
  float twilight=smoothstep(-.20,-.035,s.y)*(1.-smoothstep(.045,.39,s.y));
  float facing=.5+.5*mu;
@@ -41,7 +44,11 @@ vec3 atmosphere(vec3 d){
  float shadow=1.-smoothstep(shadowH-.045,shadowH+.052,h);
  c*=1.-twilight*(1.-facing)*shadow*vec3(.64,.47,.27);
  c+=twilight*vec3(.26,.076,.095)*exp2(-sq((h-shadowH-.065)*8.))*(1.-facing);
- c+=twilight*sq(facing)*(vec3(.80,.205,.064)*exp(-h*6.)+vec3(1.24,.43,.096)*pow(sun,17.));
+ c+=twilight*sq(facing)*(vec3(.62,.18,.037)*exp(-h*6.)+vec3(1.26,.51,.063)*pow(sun,31.));
+ float opening=pow(sun,42.);
+ vec3 vault=mix(vec3(.31,.47,.75),vec3(.82,.49,.27),twilight*exp(-h*6.));
+ c*=mix(vec3(1.),vault,STYLE_MIX*sat(D+.55*twilight)*(1.-.88*opening));
+ c+=dayBeam*vec3(3.6,2.17,.66)*pow(sun,152.)*(1.-.65*rainStrength)*(1.-.94*smoothstep(.12,.55,s.y));
  c+=vec3(.36,.56,.96)*(1.-D)*moonFraction()*(.075*pow(moon,22.)+.26*pow(moon,420.));
  vec3 storm=mix(vec3(.12,.17,.25),vec3(.45,.52,.60),exp(-h*2.8));
  c=mix(c,storm*(.034+.83*D)*(1.-.53*thunderStrength)+twilight*vec3(.11,.051,.038)*facing,rainStrength*.94);
@@ -55,14 +62,14 @@ float morningCloud(){
 }
 // The same advected footprint drives cloud shadows and reflected sky.
 float cloudBody(vec2 p){
- vec2 q=mat2(.0036,.0016,-.0016,.0036)*p;
+ vec2 q=mat2(.0051,.0023,-.0023,.0051)*p;
  float drift=lfNoise(q*.74+19.);
  q+=vec2(drift,-drift)*.39;
- return fbm(q)+.056*(drift-.5)+.19*rainStrength;
+ return fbm(q)+.083*(drift-.5)-.028+.215*rainStrength;
 }
 float cloudDepth();
 float density(vec3 w);
-float cloudShadow(vec3 p){
+float integrateCloudShadow(vec3 p){
 #if LF_WORLD == 0 && CLOUD_STEPS > 0
  vec3 l=lightDir();vec3 w=cameraPosition+p;
   float base=max(173.,w.y),span=173.+cloudDepth()-base;
@@ -79,7 +86,35 @@ float cloudShadow(vec3 p){
  return 1.;
 #endif
 }
-float cloudDepth(){return 38.+18.*rainStrength+40.*thunderStrength;}
+ivec3 cloudSlot(ivec2 q){return ivec3(580+q.x,q.y&15,q.y>>4);}
+#ifndef LF_BUILD_SHADOW_FIELD
+#ifndef LF_LIGHTS_UNIFORM
+#define LF_LIGHTS_UNIFORM
+uniform usampler3D lfLights;
+#endif
+float cloudShadow(vec3 p){
+ #if LF_WORLD == 0 && CLOUD_STEPS > 0
+  vec3 l=lightDir();if(l.y<=.01)return 1.;
+  // Below cloud base all points along a sunlight ray share one integral.
+  vec2 xy=(p.xz-p.y*l.xz/max(.025,l.y))*.5+96.;
+  if(cameraPosition.y+max(0.,p.y)>173.||any(greaterThanEqual(abs(xy-95.5),vec2(95.5))))return integrateCloudShadow(p);
+  ivec2 q=ivec2(xy);vec2 f=fract(xy);
+  float a=uintBitsToFloat(texelFetch(lfLights,cloudSlot(q),0).r);
+  float b=uintBitsToFloat(texelFetch(lfLights,cloudSlot(q+ivec2(1,0)),0).r);
+  float c=uintBitsToFloat(texelFetch(lfLights,cloudSlot(q+ivec2(0,1)),0).r);
+  float e=uintBitsToFloat(texelFetch(lfLights,cloudSlot(q+1),0).r);
+  return mix(mix(a,b,f.x),mix(c,e,f.x),f.y);
+ #else
+  return 1.;
+ #endif
+}
+#endif
+float cloudDepth(){return 52.+14.*rainStrength+34.*thunderStrength;}
+float airCell(vec3 p){
+ float z=floor(p.z),f=fract(p.z);f=f*f*(3.-2.*f);
+ vec2 q=p.xy+z*vec2(17.,59.);
+ return mix(lfNoise(q),lfNoise(q+vec2(17.,59.)),f);
+}
 float density(vec3 w){
  float y=(w.y-173.)/cloudDepth();
  if(y<=0.||y>=1.)return 0.;
@@ -93,19 +128,18 @@ float density(vec3 w){
  }
  if(body<.375)return 0.;
  // Shear the crowns and erode thin portions faster than the core.
- vec2 q=uv*.039+vec2(.40,-.28)*y;
- float puff=lfNoise(q+body*1.4);
- float detail=lfNoise(mat2(2.25,1.47,-1.47,2.25)*q+puff*1.5+vec2(-y,y));
- float billow=.61*puff+.39*detail;
- if(abs(body-.49)<.18){
-  float curl=lfNoise(q*7.6+vec2(detail,-puff)*1.7);
-  billow+=.21*(curl-.5);
- }
- float base=.026+.075*puff;
- float top=(.32+.67*smoothstep(.39,.73,body+.22*(billow-.5)))*mix(1.,.60+.40*tower,thunderStrength);
- float form=smoothstep(base,base+.14,y)*(1.-smoothstep(top-.31,top,y));
- float mass=body-.493+(billow-.5)*.285;
- return smoothstep(-.012,.137,mass)*form;
+ vec3 q=vec3(uv*.042+vec2(.54,-.23)*y,2.1*y);
+ float puff=airCell(q+body*.87);
+ vec3 turn=vec3(q.x*.80-q.y*.60,q.z,q.x*.60+q.y*.80);
+ float detail=airCell(turn*2.38+puff*.96);
+ float curl=lfNoise(q.xy*6.7+vec2(detail,-puff)*2.45+q.z*1.9);
+ float billow=.55*puff+.30*detail+.15*curl;
+ float base=.035+.055*puff+.032*detail;
+ float crown=smoothstep(.415,.73,body+.32*(billow-.5));
+ float top=(.21+.78*crown)*mix(1.,.60+.40*tower,thunderStrength);
+ float mass=body-.526+.022*rainStrength+(billow-.5)*.49-.078*sq(y-.32);
+ float cap=min(y-base,(top-y)*.70);
+ return smoothstep(-.021,.104,min(mass,cap))*smoothstep(.375,.435,body);
 }
 vec4 cumulus(vec3 d,vec2 uv){
  #if LF_WORLD == 0 && CLOUD_STEPS > 0
@@ -116,7 +150,7 @@ vec4 cumulus(vec3 d,vec2 uv){
   float start=max(0.,min(a,b)),stop=min(min(1850.,max(a,b)),start+240.);
   if(stop>start){
    float dt=(stop-start)/float(CLOUD_STEPS);float T=1.;vec3 scatter=vec3(0.);
-   float jitter=.5+(hash12(floor(uv*vec2(viewWidth,viewHeight)*.5))-.5)*.38;
+   float jitter=.5+(interleaved(uv*vec2(viewWidth,viewHeight)/3.)-.5)*.54;
    vec3 l=lightDir();float mu=sat(dot(l,d));float forward=pow(mu,10.);
    vec3 direct=solarLight();vec3 ambient=skyLight();float twilight=dusk()*(1.-rainStrength);
     float rim=pow(mu,44.);
@@ -125,10 +159,11 @@ vec4 cumulus(vec3 d,vec2 uv){
     float facing=sat(dot(sun,d));
     vec3 sunrise=mix(vec3(1.,.32,.12),vec3(1.,.79,.55),smoothstep(-.04,.29,sun.y));
    for(int i=0;i<CLOUD_STEPS;i++){
-    vec3 w=cameraPosition+d*(start+(float(i)+jitter)*dt);
+    float phase=.74*jitter+.26*fract(jitter+.618034*float(i));
+    vec3 w=cameraPosition+d*(start+(float(i)+phase)*dt);
     float rho=density(w);if(rho<.003)continue;
     float tr=exp(-rho*dt*.096);
-    float optical=1.92*density(w+l*10.)+rho*.43;
+    float optical=2.38*density(w+l*7.5)+rho*.52;
     #if CLOUD_STEPS >= 14
      if(optical<2.65&&l.y<.82)optical+=.86*density(w+l*27.);
     #endif
@@ -137,7 +172,7 @@ vec4 cumulus(vec3 d,vec2 uv){
     // Low-order multiple scattering: a wider, less directional lobe
     // recycles light in the thick core. Use the same optical-depth sample.
     float recycled=(1.-visibility)*(.097*exp(-.44*optical)+.046*exp(-.17*optical))*(1.+.34*forward);
-    vec3 sc=ambient*mix(vec3(.32,.38,.49),vec3(1.12,1.13,1.16),altitude);
+    vec3 sc=ambient*mix(vec3(.20,.27,.42),vec3(1.08,1.13,1.23),altitude)*(.67+.33*visibility);
     sc+=direct*((.19+.32*forward+rim*.84*(1.-rho))*visibility+recycled)*mix(.55,1.,day());
     sc+=twilight*(1.-grazing)*mix(vec3(.15,.041,.055),vec3(.98,.295,.065),forward)*(.18+.82*visibility);
     if(grazing>0.){
@@ -154,10 +189,12 @@ vec4 cumulus(vec3 d,vec2 uv){
      sc+=vec3(1.62,1.86,2.45)*flash*(.35+.65*rho);
     }
     sc+=ambient*(.095+.052*forward)*(1.-visibility)*exp(-.35*optical);
+    sc*=.76+.49*visibility;
+    sc+=sunrise*day()*pow(facing,24.)*visibility*(1.-rho)*2.25;
     scatter+=T*sc*(1.-tr);T*=tr;if(T<.014)break;
    }
    float fade=smoothstep(365.,1060.,start);
-   if(start>95.)scatter=mix(scatter,atmosphere(d)*(1.-T),(.48+.25*rainStrength)*smoothstep(95.,760.,start));
+   if(start>95.)scatter=mix(scatter,atmosphere(d)*(1.-T),(.26+.47*rainStrength)*smoothstep(95.,760.,start));
    return vec4(scatter*(1.-fade),mix(T,1.,fade));
   }
  }
@@ -172,8 +209,8 @@ vec4 cloudLayer(vec3 d,vec2 uv){
   vec2 q=(cameraPosition.xz+d.xz*((510.-cameraPosition.y)/d.y)-vec2(3.1,.87)*frameTimeCounter)*.00135;
   q=mat2(.82,.57,-.57,.82)*q;
   float warp=lfNoise(q*.78);
-  float ice=fbm(vec2(q.x*1.8,q.y*8.1+warp*3.7+lfNoise(q*3.2)*.72));
-  float veil=.26*smoothstep(.45,.76,ice)*smoothstep(.28,.67,warp)*smoothstep(.035,.22,d.y)*(1.-rainStrength);
+   float ice=fbm(vec2(q.x*2.7,q.y*5.4+warp*3.7+lfNoise(q*3.2)*1.32));
+   float veil=.135*smoothstep(.48,.76,ice)*smoothstep(.29,.71,warp)*smoothstep(.035,.22,d.y)*(1.-rainStrength);
   vec3 sun=sunDir();float facing=sat(dot(sun,d));
   vec3 tint=skyLight()*.88+solarLight()*(.12+.13*sq(facing));
   tint+=vec3(.94,.39,.21)*dusk()*smoothstep(-.16,-.035,sun.y)*(.28+.72*facing);
@@ -192,7 +229,8 @@ vec3 fullSky(vec3 d,vec4 cloud){
  // Direct light is attenuated close to the horizon, not the apparent disc.
  if(dot(s,d)>0.){
   vec3 disc=mix(vec3(3.75,.96,.18),vec3(14.8,11.4,7.1),smoothstep(.0,.27,s.y));
-  c+=disc*(1.-smoothstep(.037,.039,square))*clearSky;
+   // Only the emitter is square; its angular width is independent of the halo.
+   c+=disc*(1.-smoothstep(.0365,.0395,square))*clearSky;
  }
  else {
   vec2 m=(floor(disk/.004)+.5)*.125;float phase=float(moonPhase)*.785398;
@@ -202,11 +240,18 @@ vec3 fullSky(vec3 d,vec4 cloud){
  }
  if(D<.96){
   vec2 stars=d.xz/(1.+abs(d.y));
-   vec2 grid=stars*520.;vec2 cell=floor(grid);
+   // World-locked stars with a pixel-sized reconstruction footprint. The
+   // stereographic map scales solid angles by 1/(1+y) in either axis.
+   vec2 grid=stars*104.;vec2 cell=floor(grid);
    float seed=hash12(cell);
-   vec2 offset=vec2(hash12(cell+91.),hash12(cell-43.))*.54+.23;
+   vec2 offset=vec2(hash12(cell+91.),hash12(cell-43.))*.32+.34;
    vec2 delta=fract(grid)-offset;
-   float star=step(.994,seed)*exp2(-dot(delta,delta)*72.)*(.22+.9*hash12(cell+17.));
+   float star=0.;
+   if(seed>.917){
+    float px=208.*abs((gbufferModelView*vec4(d,0.)).z)/(viewHeight*sceneScale*abs(gbufferProjection[1].y)*(1.+abs(d.y)));
+    float width2=.00052+.56*px*px;
+    star=exp2(-dot(delta,delta)/width2)*(.055+.37*hash12(cell+17.));
+   }
    float band=exp(-abs(dot(d,unit(vec3(.54,.26,-.79))))*13.);
    vec3 starlight=vec3(.009,.012,.019)*band*sq(fbm(stars*17.))+star*mix(vec3(.66,.79,1.),vec3(1.,.86,.68),hash12(cell+9.));
    c+=starlight*clearSky*smoothstep(.02,.32,d.y)*(1.-smoothstep(-.26,-.06,s.y))*(1.-.38*moonFraction());

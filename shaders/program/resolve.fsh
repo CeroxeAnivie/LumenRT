@@ -12,6 +12,7 @@ void main(){
  vec3 cur=readCurrent(uv);float previousDistance=length(p+(cameraPosition-previousCameraPosition)-eyeOrigin());
  vec4 mat=textureLod(colortex3,uv,0.);float motion=mat.a;vec2 surface=textureLod(colortex6,uv,0.).rg;float trans=surface.r;
  int kind=int(round(mat.r*255.))&63;
+ bool fineMesh=mat.r>.5&&trans<.1;
  bool lava=(kind==12||kind==25||(kind>=47&&kind<=61))&&trans<.1&&motion<.25;
  bool cutout=kind==4||kind==5;
  vec2 old=previousUV(p);bool sky=z>=.999999;
@@ -20,9 +21,24 @@ void main(){
  vec3 c=readCurrent(uv+vec2(0,px.y)),d=readCurrent(uv-vec2(0,px.y));
  vec3 lo=min(cur,min(min(a,b),min(c,d))),hi=max(cur,max(max(a,b),max(c,d)));
  vec3 mean=(a+b+c+d)*.25;
+ // Integrate subpixel coverage inside a canopy, never across its outline.
+ // Reuse the existing colour taps; only distant leaves fetch material IDs.
+ if(kind==4&&dist>13.&&trans<.1&&!sky&&DEBUG_VIEW==0){
+  ivec2 ij=ivec2(gl_FragCoord.xy),end=textureSize(colortex3,0)-1;
+  ivec4 ids=ivec4(round(255.*vec4(
+   texelFetch(colortex3,min(ij+ivec2(1,0),end),0).r,
+   texelFetch(colortex3,max(ij-ivec2(1,0),ivec2(0)),0).r,
+   texelFetch(colortex3,min(ij+ivec2(0,1),end),0).r,
+   texelFetch(colortex3,max(ij-ivec2(0,1),ivec2(0)),0).r)));
+  vec4 leaf=vec4(equal(ids&63,ivec4(4)));
+  float count=dot(leaf,vec4(1.));
+  vec3 nearby=(a*leaf.x+b*leaf.y+c*leaf.z+d*leaf.w)/max(count,1.);
+  float blend=smoothstep(13.,40.,dist)*min(count*.22,.67);
+  cur=mix(cur,nearby,blend);
+ }
  float range=lum(hi-lo)/(.025+lum(hi));
  float boundary=smoothstep(.18,.58,range);
-  if(HISTORY>.0&&inside(old)&&frameCounter>2&&distance(cameraPosition,previousCameraPosition)<5.&&DEBUG_VIEW==0&&(motion<1.||lava)){
+  if(HISTORY>.0&&inScene(old)&&frameCounter>2&&distance(cameraPosition,previousCameraPosition)<5.&&DEBUG_VIEW==0&&(motion<1.||lava)){
   // Reject individual bilinear taps before interpolation: averaged depths
   // can look valid even when both samples belong to different objects.
   ivec2 dims=textureSize(colortex7,0);
@@ -50,7 +66,17 @@ void main(){
    float w=HISTORY*(1.-max(motion,trans*.89))*exp(-speed*.011)*exp(-reject*.95);
    if(sky)w=min(w,.58);
    else w*=1.-boundary*mix(.58,.96,max(smoothstep(.03,.6,reject),smoothstep(.05,1.5,speed)));
-   if(cutout)w=min(w,.12);
+    if(cutout){
+     // Slow dolly motion still has valid reprojected leaves. Never blend
+     // through a newly revealed sky/branch: depth taps and hue reject remain.
+     float stable=smoothstep(15.,43.,dist)*(1.-smoothstep(.65,4.5,speed));
+     float hold=min(HISTORY,.80)*(1.-.4*smoothstep(.15,.95,reject));
+     w=mix(min(w,.12),max(w,hold),stable*(1.-sat(trans)));
+    }
+    if(fineMesh&&!sky){
+     float match=1.-smoothstep(.002,.014+.0015*dist,abs(h.a-previousDistance));
+     w=max(w,min(HISTORY,.72)*match*(1.-smoothstep(.65,4.,speed)));
+    }
    vec3 extent=(hi-lo)*.08+vec3(.003);
    // Scale the entire colour vector into the local envelope, rather than
    // clipping each channel and introducing coloured trails at silhouettes.

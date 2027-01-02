@@ -49,18 +49,47 @@ void main(){
  float pore=family==7?0.:.24;
  float sss=family==4?.72:(family==5?.95:(family==6?.18:0.));
  bool mapped=false;float microShadow=1.;
+ float canopy=0.;
+ bool thin=false;
+ #ifdef LF_TERRAIN
+  if(family==4){
+   vec3 viewDelta=worldPos-eyeOrigin();
+   canopy=smoothstep(14.*14.,46.*46.,dot(viewDelta,viewDelta));
+   // Prefilter coverage and material together before the binary alpha test.
+   // A single leaf hole should not switch an entire distant pixel to sky.
+   float footprint=1.+.72*canopy;
+   dx*=footprint;dy*=footprint;
+  }
+  // Crossed cards and fine meshes cannot support an extruded height field.
+  thin=(surfaceFlags&4)!=0||family==18||(family==0&&abs(geom.y)<.02&&min(abs(geom.x),abs(geom.z))>.18);
+ #endif
  #ifdef LAB_PBR
+ #if defined(LF_TERRAIN) && RAY_STEPS <= 20
+ // Once leaves are smaller than their normal-map detail, use the quad
+ // normal and retain alpha, biome tint, material emission and sky occlusion.
+ if(DEBUG_VIEW==0&&wetness<=0.&&(family==4||family==5)&&dot(worldPos,worldPos)>(RAY_STEPS<=14?100.:576.)){
+  vec4 leaf=textureGrad(gtexture,st,dx,dy);
+  if(leaf.a<max(.1,alphaTestRef))discard;
+  vec4 spec=textureGrad(specular,st,dx,dy);
+  mapped=any(greaterThanEqual(spec,vec4(.5/255.)));
+  decodeSpec(spec,rough,f0,pore,sss,e);
+  baseOut=vec4(linearize(leaf.rgb*tint.rgb),1.);
+  normalOut=vec4(n*.5+.5,max(.60,rough));
+  lightOut=vec4(lm,tint.a,e);materialOut=vec4(float(family+(mapped?64:0)+(thin?128:0))/255.,f0,sss,.32);return;
+ }
+ #endif
  mat3 frame=cotangentFrame(n,worldDx,worldDy,dx,dy);
  vec4 nr=textureGrad(normals,st,dx,dy);
  #ifdef LF_TERRAIN
- if(RELIEF_STEPS>0&&nr.a<.998&&family!=4&&family!=5&&family!=18){
+  if(!thin&&RELIEF_STEPS>0&&nr.a<.998&&family!=4&&family!=5){
   vec3 view=eyeOrigin()-worldPos;
   vec2 hit=reliefUV(st,dx,dy,unit(view)*frame,nr.a,length(view));
   if(any(notEqual(hit,st))){st=hit;nr=textureGrad(normals,st,dx,dy);}
   if(lm.y>.42)microShadow=reliefVisibility(st,dx,dy,nr.a,lightDir()*frame,length(view));
  }
  #endif
- n=decodeNormal(frame,nr.rg);
+  vec3 mappedNormal=decodeNormal(frame,nr.rg);
+  n=canopy>0.?unit(mix(mappedNormal,n,.62*canopy)):mappedNormal;
  vec4 sp=textureGrad(specular,st,dx,dy);
  mapped=any(greaterThanEqual(sp,vec4(.5/255.)));
   decodeSpec(sp,rough,f0,pore,sss,e);
@@ -160,6 +189,11 @@ void main(){
  }
 #endif
  if(!mapped&&(family==10||family==11||family==15))e*=smoothstep(.16,.82,max(rgb.r,max(rgb.b,rgb.g)));
+ if(canopy>0.)rough=max(rough,.58*canopy);
+ if(thin){
+  n=unit(mix(geom,n,.43));
+  rough=max(rough,.49);
+ }
  baseOut=vec4(base,microShadow);normalOut=vec4(n*.5+.5,rough);
  if(DEBUG_VIEW==9)baseOut.rgb=vec3(pore,sss,e);
  if(DEBUG_VIEW==10){
@@ -169,5 +203,5 @@ void main(){
    baseOut.rgb=vec3(1.,0.,0.);
   #endif
  }
- lightOut=vec4(lm,ao,e);materialOut=vec4(float(family+(mapped?64:0))/255.,f0,sss,motion);
+ lightOut=vec4(lm,ao,e);materialOut=vec4(float(family+(mapped?64:0)+(thin?128:0))/255.,f0,sss,motion);
 }

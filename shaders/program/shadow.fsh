@@ -7,6 +7,12 @@ flat in int family;
 /* RENDERTARGETS: 0 */
 layout(location=0) out vec4 shadowTint;
 void main(){
+ // Only coverage is needed for leaves. Avoid fetching both the averaged
+ // mip and the original alpha for every layer in a dense canopy.
+ if(family==4){
+  if(textureLod(gtexture,texUV,0.).a<.32)discard;
+  shadowTint=vec4(.11,.235,.052,1.);return;
+ }
  vec4 c=texture(gtexture,texUV);
   if(isWater(family)||potWater(family)){
    vec3 k=waterExtinction(linearize(tint.rgb));
@@ -18,6 +24,5 @@ void main(){
  // Resolve cutout coverage from the sprite rather than its averaged mip.
  if(c.a<.999&&textureLod(gtexture,texUV,0.).a<.32)discard;
  vec3 filterColor=mix(vec3(1.),linearize(c.rgb*tint.rgb),sat(.28+c.a));
- if(family==4)filterColor=vec3(.11,.235,.052);
  shadowTint=vec4(filterColor,1.);
 }
