@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" alt="LumenRT" width="200">
+</p>
+
 # LumenRT
 
 **[下载最新版](https://github.com/CeroxeAnivie/LumenRT/releases)**　·　[安装说明](docs/setup.md)　·　[兼容性与版本搭配](docs/compatibility.md)　·　[常见问题](docs/troubleshooting.md)
